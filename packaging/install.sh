@@ -48,9 +48,9 @@ else
     { echo "No ready-made build for $ARCH; build from source: https://github.com/$REPO" >&2; exit 1; }
   NAME=sumtimer-linux-x86_64
   BASE="https://github.com/$REPO/releases/latest/download"
-  curl --proto '=https' -fsSL "$BASE/$NAME.tar.gz" -o "$WORK/$NAME.tar.gz"
-  curl --proto '=https' -fsSL "$BASE/SHA256SUMS" -o "$WORK/SHA256SUMS"
-  (cd "$WORK" && grep " $NAME.tar.gz\$" SHA256SUMS | sha256sum -c - >/dev/null) ||
+  curl --proto '=https' --tlsv1.2 -fsSL "$BASE/$NAME.tar.gz" -o "$WORK/$NAME.tar.gz"
+  curl --proto '=https' --tlsv1.2 -fsSL "$BASE/SHA256SUMS" -o "$WORK/SHA256SUMS"
+  (cd "$WORK" && grep " $NAME\.tar\.gz\$" SHA256SUMS | sha256sum -c - >/dev/null) ||
     { echo "Download does not match its checksum; nothing installed." >&2; exit 1; }
   tar -xzf "$WORK/$NAME.tar.gz" -C "$WORK"
 fi
@@ -93,7 +93,11 @@ shortcut() { # id, keys, name, arguments
   esac
   key="$SCHEMA.custom-keybinding:$path"
   gsettings set "$key" name "$3"
-  gsettings set "$key" command "\"$BIN\" $4"
+  if [ -n "$4" ]; then
+    gsettings set "$key" command "\"$BIN\" $4"
+  else
+    gsettings set "$key" command "\"$BIN\""
+  fi
   gsettings set "$key" binding "$2"
 }
 

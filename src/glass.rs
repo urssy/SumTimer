@@ -8,8 +8,17 @@ use egui::{
     Align2, Color32, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Response, Sense, Stroke,
     StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2,
 };
+use std::cell::RefCell;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use sumtimer::core::DEFAULT_FONT;
+
+static FONT_GEN: AtomicU64 = AtomicU64::new(0);
+static CHOSEN_OK: AtomicBool = AtomicBool::new(true);
+
+pub fn chosen_font_ok() -> bool {
+    CHOSEN_OK.load(Ordering::Relaxed)
+}
 
 /// The heavier weight of the chosen font.
 pub fn bold(size: f32) -> FontId {
@@ -36,7 +45,7 @@ pub fn families() -> &'static [String] {
             .filter(|n| !["Emoji", "Symbol", "Dingbat"].iter().any(|bad| n.contains(bad)) && n != DEFAULT_FONT)
             .collect();
         names.sort_by_key(|n| n.to_lowercase());
-        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        names.dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
         names.insert(0, DEFAULT_FONT.into());
         names
     })
@@ -69,7 +78,7 @@ const SCRIPTS: [(u32, u32, &[&str]); 13] = [
     (0x0C80, 0x0CFF, &["Noto Sans Kannada", "Nirmala UI"]),
     (0x0D00, 0x0D7F, &["Noto Sans Malayalam", "Nirmala UI"]),
     (0x0E00, 0x0E7F, &["Noto Sans Thai", "Leelawadee UI"]),
-    (0x3000, 0x9FFF, &["Noto Sans CJK SC", "Microsoft YaHei"]),
+    (0x3000, 0x9FFF, &["Noto Sans CJK SC", "Noto Sans CJK JP", "Noto Sans CJK TC", "Noto Sans JP", "Microsoft YaHei", "Yu Gothic", "WenQuanYi Zen Hei"]),
     (0xAC00, 0xD7AF, &["Noto Sans CJK KR", "Malgun Gothic"]),
 ];
 
@@ -109,7 +118,9 @@ pub fn install_fonts(ctx: &egui::Context, family: &str, wanted: u16) {
             heavy.push(key);
         }
     }
+    let mut chosen_loaded = true;
     if family != DEFAULT_FONT {
+        chosen_loaded = false;
         for (list, weight, key) in [
             (&mut regular, fontdb::Weight::MEDIUM, "chosen"),
             (&mut heavy, fontdb::Weight::SEMIBOLD, "chosen-bold"),
@@ -117,9 +128,12 @@ pub fn install_fonts(ctx: &egui::Context, family: &str, wanted: u16) {
             if let Some(data) = system_face(family, weight) {
                 fonts.font_data.insert(key.into(), data.into());
                 list.insert(0, key.into());
+                chosen_loaded = true;
             }
         }
     }
+    CHOSEN_OK.store(chosen_loaded, Ordering::Relaxed);
+    FONT_GEN.fetch_add(1, Ordering::Relaxed);
     fonts.families.insert(FontFamily::Monospace, regular.clone());
     fonts.families.insert(FontFamily::Proportional, regular);
     fonts.families.insert(FontFamily::Name("semibold".into()), heavy);
@@ -238,6 +252,7 @@ fn button_fill(response: &Response, color: Option<Color32>) -> Color32 {
         0
     };
     match color {
+        Some(c) if c == Color32::WHITE && lift > 0 => c.lerp_to_gamma(Color32::from_gray(208), f32::from(lift) / 180.0),
         Some(c) => c.lerp_to_gamma(Color32::WHITE, f32::from(lift) / 255.0),
         None => theme::get().fill(24 + lift),
     }
@@ -254,9 +269,9 @@ fn at(ui: &mut Ui, rect: Rect, name: &str) -> Response {
 }
 
 /// A flat capsule button in `rect`. `color` of None is the quiet grey fill.
-pub fn capsule(ui: &mut Ui, rect: Rect, label: &str, color: Option<Color32>, font: f32) -> Response {
+pub fn capsule(ui: &mut Ui, rect: Rect, label_text: &str, color: Option<Color32>, font: f32) -> Response {
     let look = theme::get();
-    let response = at(ui, rect, label);
+    let response = at(ui, rect, label_text);
     let r = CornerRadius::same((rect.height() / 2.0).min(127.0) as u8);
     ui.painter().rect_filled(rect, r, button_fill(&response, color));
     let text = if !ui.is_enabled() {
@@ -266,9 +281,9 @@ pub fn capsule(ui: &mut Ui, rect: Rect, label: &str, color: Option<Color32>, fon
     } else {
         look.text()
     };
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, bold(font), text);
-    trace::add(label, rect.center());
-    describe(ui, &response, label);
+    label(ui.painter(), rect.center(), Align2::CENTER_CENTER, (rect.width() - 8.0).max(8.0), label_text, bold(font), text);
+    trace::add(label_text, rect.center());
+    describe(ui, &response, label_text);
     response
 }
 
@@ -412,11 +427,24 @@ pub fn icon(ui: &mut Ui, rect: Rect, icon: Icon, name: &str, color: Option<Color
     response
 }
 
-/// Width of the equal cells `digits` puts its characters in.
+/// Width of the equal cells `digits` puts its characters in (cached per font & size).
 fn digit_cell(painter: &Painter, font: &FontId) -> f32 {
+    thread_local! {
+        static CACHE: RefCell<Vec<((u64, u32), f32)>> = const { RefCell::new(Vec::new()) };
+    }
+    let key = (FONT_GEN.load(Ordering::Relaxed), font.size.to_bits());
+    if let Some((_, w)) = CACHE.with(|c| c.borrow().iter().find(|e| e.0 == key).copied()) {
+        return w;
+    }
     let measure = |c: char| painter.layout_no_wrap(c.to_string(), font.clone(), Color32::WHITE).size().x;
     // Slightly tighter than the widest digit, so the time reads as one number.
-    ('0'..='9').map(measure).fold(0.0, f32::max) * 0.93
+    let w = ('0'..='9').map(measure).fold(0.0, f32::max) * 0.93;
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        c.retain(|e| e.0.0 == key.0);
+        c.push((key, w));
+    });
+    w
 }
 
 /// How wide `digits` draws `text`.

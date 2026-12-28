@@ -51,41 +51,68 @@ pub fn keep_private(dir: &Path) {
     let _ = dir;
 }
 
-/// Reads the state and changes nothing, for `sumtimer list`.
+/// Reads the state without modifying it, distinguishing missing from corrupt.
+pub fn try_peek(dir: &Path) -> Result<Book, String> {
+    let path = dir.join("state.json");
+    match fs::read(&path) {
+        Ok(bytes) => {
+            let mut book: Book = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            sanitize(&mut book);
+            Ok(book)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Book::default()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Reads the state and changes nothing, for callers that want a best-effort view.
 pub fn peek(dir: &Path) -> Book {
-    fs::read(dir.join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    try_peek(dir).unwrap_or_default()
+}
+
+fn sanitize(book: &mut Book) {
+    book.settings.clamp();
+    let mut seen = std::collections::HashSet::new();
+    let mut next = book.next_id.max(1);
+    for t in &mut book.timers {
+        next = next.max(t.id.saturating_add(1));
+    }
+    for t in &mut book.timers {
+        t.duration = t.duration.clamp(1, crate::core::MAX_MS);
+        t.span = t.span.min(crate::core::MAX_MS);
+        if let crate::core::Phase::Paused { remaining } = &mut t.phase {
+            *remaining = (*remaining).min(crate::core::MAX_MS);
+        }
+        t.name = t.name.chars().take(crate::core::MAX_NAME).collect();
+        if !seen.insert(t.id) {
+            t.id = next;
+            next = next.saturating_add(1);
+            seen.insert(t.id);
+        }
+    }
+    book.next_id = next;
 }
 
 /// A missing file is a fresh start. An unreadable one is kept aside, not overwritten.
 pub fn load(dir: &Path) -> Book {
     let path = dir.join("state.json");
     let aside = |why: String| {
-        eprintln!("sumtimer: unreadable state ({why}); saved as state.json.bad");
-        let _ = fs::rename(&path, dir.join("state.json.bad"));
+        let mut backup = dir.join("state.json.bad");
+        if backup.exists() {
+            backup = dir.join(format!("state.json.{}.bad", now_ms()));
+        }
+        eprintln!("sumtimer: unreadable state ({why}); saved as {}", backup.file_name().unwrap_or_default().to_string_lossy());
+        let _ = fs::rename(&path, backup);
         Book::default()
     };
     match fs::read(&path) {
         Ok(bytes) => {
             let mut book: Book = serde_json::from_slice(&bytes).unwrap_or_else(|e| aside(e.to_string()));
-            book.settings.clamp();
-            let mut next = book.next_id;
-            for t in &mut book.timers {
-                t.duration = t.duration.clamp(1, crate::core::MAX_MS);
-                t.span = t.span.min(crate::core::MAX_MS);
-                if let crate::core::Phase::Paused { remaining } = &mut t.phase {
-                    *remaining = (*remaining).min(crate::core::MAX_MS);
-                }
-                t.name = t.name.chars().take(crate::core::MAX_NAME).collect();
-                next = next.max(t.id.saturating_add(1));
-            }
-            book.next_id = next;
+            sanitize(&mut book);
             book
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Book::default(),
-        Err(e) => {
-            eprintln!("sumtimer: cannot read {}: {e}", path.display());
-            Book::default()
-        }
+        Err(e) => aside(e.to_string()),
     }
 }
 
@@ -114,10 +141,15 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-pub fn send(dir: &Path, command: &Command) -> io::Result<()> {
+pub fn send(dir: &Path, command: &Command) -> io::Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let unique = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let name = format!("{unique}-{}.cmd", std::process::id());
-    write_atomic(&dir.join("inbox").join(name), &serde_json::to_vec(command)?)
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = format!("{unique:020}-{}-{seq:06}.cmd", std::process::id());
+    let path = dir.join("inbox").join(name);
+    write_atomic(&path, &serde_json::to_vec(command)?)?;
+    Ok(path)
 }
 
 pub fn receive(dir: &Path) -> Vec<Command> {

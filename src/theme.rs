@@ -56,6 +56,7 @@ pub fn accent(index: u8, dark: bool) -> Color32 {
     match (name, dark) {
         ("Grey", true) => Color32::from_rgb(196, 200, 212),
         ("Grey", false) => Color32::from_rgb(92, 96, 110),
+        ("Yellow", false) => Color32::from_rgb(168, 122, 0),
         _ => color,
     }
 }

@@ -55,17 +55,17 @@ impl App {
     /// Draws the open panel and returns the window size it needs.
     pub fn panel(&mut self, ui: &mut Ui, card: Rect, usable: Vec2) -> Vec2 {
         let content = Rect::from_min_size(card.min + Vec2::splat(PAD), vec2(card.width() - 2.0 * PAD, 4000.0));
+        let chosen = if self.settings_open { 2 } else { usize::from(self.book.stopwatch_tab) };
         let room = usable.y - 2.0 * (MARGIN + PAD);
-        // What the scrolling part may take: the rest, as measured last frame,
-        // is the tabs, fields and buttons around it.
-        let list_room = (room - self.panel_chrome).max(54.0);
+        // What the scrolling part may take: the rest, as measured last frame
+        // for this tab, is the tabs, fields and buttons around it.
+        let list_room = (room - self.panel_chrome[chosen]).max(54.0);
         self.list_used = 0.0;
         let used = ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
             // A scroll bar takes its own strip, so it never lies over a control.
             // Faintly visible at rest, so a cut-off list does not look complete.
             ui.spacing_mut().scroll.floating_allocated_width = 10.0;
             ui.spacing_mut().scroll.dormant_handle_opacity = 0.35;
-            let chosen = if self.settings_open { 2 } else { usize::from(self.book.stopwatch_tab) };
             let tabs = ["Timers", "Stopwatch", "Settings"];
             if let Some(i) = glass::segmented(ui, ui.available_width(), &tabs, chosen) {
                 self.settings_open = i == 2;
@@ -92,8 +92,8 @@ impl App {
             self.footer(ui);
         });
         let chrome = used.response.rect.height() - self.list_used;
-        if (chrome - self.panel_chrome).abs() > 0.5 {
-            self.panel_chrome = chrome;
+        if (chrome - self.panel_chrome[chosen]).abs() > 0.5 {
+            self.panel_chrome[chosen] = chrome;
             ui.ctx().request_repaint();
         }
         vec2(PANEL_W, (used.response.rect.height() + 2.0 * (PAD + MARGIN)).ceil())
@@ -196,7 +196,9 @@ impl App {
                 let round = |right: f32| {
                     Rect::from_min_size(pos2(row.right() - right, row.center().y - 13.0), Vec2::splat(26.0))
                 };
-                if glass::icon(ui, round(28.0), Icon::Close, "✖", None).clicked() {
+                let del = glass::icon(ui, round(28.0), Icon::Close, "✖", None);
+                del.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Delete"));
+                if del.clicked() {
                     remove = Some(t.id);
                 }
                 let button = Rect::from_min_size(pos2(row.right() - 100.0, row.center().y - 13.0), vec2(66.0, 26.0));
@@ -219,7 +221,9 @@ impl App {
                 }
                 match t.phase {
                     Phase::Paused { .. } => {
-                        if glass::icon(ui, round(164.0), Icon::Reset, "↺", None).clicked() {
+                        let rst = glass::icon(ui, round(164.0), Icon::Reset, "↺", None);
+                        rst.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Reset"));
+                        if rst.clicked() {
                             t.reset();
                         }
                     }
@@ -340,7 +344,7 @@ impl App {
 
         let row = line(ui, "Size");
         let scale = self.book.settings.scale;
-        let steps = stepper(ui, row, "size", &format!("{scale}%"), (scale <= 75, scale >= 175));
+        let steps = stepper(ui, row, "size", &format!("{scale}%"), (scale <= SCALE_RANGE.0, scale >= SCALE_RANGE.1));
         if steps != 0 {
             self.change_scale(steps);
         }
@@ -349,6 +353,9 @@ impl App {
         let pointing = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| row.contains(p));
         if pointing && (steps != 0 || self.hold_zoom_was) {
             self.hold_zoom = true;
+        }
+        if self.hold_zoom {
+            ui.colored_label(look.muted(), "Move pointer off row to apply size");
         }
 
         let row = line(ui, "Layout");
@@ -360,11 +367,14 @@ impl App {
 
         let row = line(ui, "Transparency");
         let clear = self.book.settings.transparency;
-        let steps = stepper(ui, row, "clear", &format!("{clear}%"), (clear == 0, clear >= 80));
+        let steps = stepper(ui, row, "clear", &format!("{clear}%"), (clear == 0, clear >= MAX_TRANSPARENCY));
         if steps != 0 {
             let s = &mut self.book.settings;
             s.transparency = s.transparency.saturating_add_signed(steps as i8 * 10);
             s.clamp();
+        }
+        if self.book.pinned && clear > 25 {
+            ui.colored_label(look.muted(), "Capped at 25% when kept on top");
         }
 
         let row = line(ui, "Font");
@@ -381,6 +391,9 @@ impl App {
             &chosen_font, FontId::proportional(12.0), look.text());
         if self.fonts_open {
             self.font_list(ui);
+        }
+        if !glass::chosen_font_ok() {
+            ui.colored_label(look.muted(), "Font could not be loaded; using Inter");
         }
 
         let row = line(ui, "Alarm sound");
@@ -420,14 +433,26 @@ impl App {
             let row = line(ui, "Start at login");
             if glass::switch(ui, row, "At login", on) {
                 match platform::set_start_at_login(!on) {
-                    Ok(()) => self.login = Some(!on),
-                    Err(e) => eprintln!("sumtimer: login setting: {e}"),
+                    Ok(()) => {
+                        self.login = Some(!on);
+                        self.login_error = None;
+                    }
+                    Err(e) => {
+                        eprintln!("sumtimer: login setting: {e}");
+                        self.login_error = Some(e.to_string());
+                    }
                 }
+            }
+            if let Some(err) = &self.login_error {
+                ui.colored_label(look.red_text(), err);
             }
         }
         let row = line(ui, "Taskbar icon");
         if glass::switch(ui, row, "Tray icon", self.book.settings.tray) {
             self.book.settings.tray = !self.book.settings.tray;
+        }
+        if self.tray_failed && self.book.settings.tray {
+            ui.colored_label(look.muted(), "No taskbar tray found on this desktop");
         }
         ui.add_space(4.0);
         if glass::pill(ui, "Reset to defaults", vec2(ui.available_width(), 28.0), None, 12.5).clicked() {
@@ -461,6 +486,7 @@ impl App {
                     let color = if current { theme::on(look.accent) } else { look.text() };
                     glass::label(ui.painter(), row.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER,
                         row.width() - 16.0, name, FontId::proportional(12.5), color);
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, current, *name));
                     glass::trace::add(&format!("font:{name}"), row.center());
                     if response.clicked() {
                         self.book.settings.font = (*name).clone();
@@ -486,7 +512,12 @@ impl App {
             }
         });
         if self.confirm_quit {
-            ui.colored_label(theme::get().notice(), "Alarms stop if you quit.");
+            let note = if self.book.settings.tray {
+                "Alarms stop if you quit."
+            } else {
+                "Alarms stop if you quit. (Taskbar icon is off: run sumtimer to reopen after Hide.)"
+            };
+            ui.colored_label(theme::get().notice(), note);
             ui.horizontal(|ui| {
                 let size = vec2((width - 16.0) / 3.0, 28.0);
                 if glass::pill(ui, "Hide", size, Some(GREEN), 12.0).clicked() {

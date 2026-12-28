@@ -370,3 +370,68 @@ fn load_sanitizes_timers_and_next_id() {
     assert_eq!(loaded.timers[0].name.chars().count(), MAX_NAME);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn leading_zero_units_and_trimmed_names_and_overdue_add() {
+    let split = |line: &str| time_and_name(&line.split(' ').map(String::from).collect::<Vec<_>>());
+    assert_eq!(split("0m 30s"), Some((30_000, "".into())));
+    assert_eq!(split("0h 15m tea"), Some((900_000, "tea".into())));
+    assert_eq!(split("0 h 30 m"), Some((1_800_000, "".into())));
+
+    let mut b = Book::default();
+    let id = b.add("", 600_000, T).unwrap();
+    let t = b.get_mut(id).unwrap();
+    t.name = "10m timer ".into();
+    assert!(!t.named());
+    // Overdue running timer +1m resets span to 1m (matching ringing snooze).
+    t.add(60_000, T + 700_000);
+    assert_eq!((t.remaining(T + 700_000), t.span), (60_000, 60_000));
+}
+
+#[test]
+fn load_deduplicates_ids_and_clamps_paused_and_send_is_unique() {
+    let dir = std::env::temp_dir().join(format!("gt-dup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let json = r#"{"timers":[
+        {"id":3,"name":"a","duration":60000,"span":60000,"phase":{"Paused":{"remaining":99999999999}}},
+        {"id":3,"name":"b","duration":60000,"span":60000,"phase":"Ready"}
+    ],"next_id":3}"#;
+    std::fs::write(dir.join("state.json"), json).unwrap();
+    let loaded = store::load(&dir);
+    assert_eq!(loaded.timers[0].id, 3);
+    assert_ne!(loaded.timers[1].id, 3);
+    assert_eq!(loaded.timers[0].phase, Phase::Paused { remaining: MAX_MS });
+    assert!(loaded.next_id > loaded.timers[1].id);
+    let p1 = store::send(&dir, &Command::Show).unwrap();
+    let p2 = store::send(&dir, &Command::Show).unwrap();
+    assert_ne!(p1, p2);
+    assert_eq!(store::receive(&dir).len(), 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_io_error_preserves_original_bytes_across_load_add_save() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("gt-perm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("state.json");
+    let original = br#"{"timers":[{"id":9,"name":"keep me","duration":60000,"span":60000,"phase":"Ready"}],"next_id":10}"#;
+    std::fs::write(&state, original).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Skip if running as root (chmod 000 is still readable).
+    if std::fs::read(&state).is_err() {
+        let mut book = store::load(&dir);
+        book.add("new", 60_000, T).unwrap();
+        store::save(&dir, &book).unwrap();
+        let backup = dir.join("state.json.bad");
+        assert!(backup.exists(), "original unreadable state must be moved aside");
+        std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), original);
+    } else {
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

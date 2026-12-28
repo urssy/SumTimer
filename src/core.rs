@@ -84,8 +84,9 @@ impl Timer {
                 }
             }
             Phase::Running { .. } => {
-                let left = self.remaining(now).saturating_add(ms).min(MAX_MS);
-                self.span = self.span.saturating_add(ms).clamp(left, MAX_MS);
+                let rem = self.remaining(now);
+                let left = rem.saturating_add(ms).min(MAX_MS);
+                self.span = if rem == 0 { left } else { self.span.saturating_add(ms).clamp(left, MAX_MS) };
                 self.phase = Phase::Running { deadline: now.saturating_add(left) };
             }
             Phase::Paused { remaining } => {
@@ -107,7 +108,8 @@ impl Timer {
 
     /// Named by the user, not just after its length.
     pub fn named(&self) -> bool {
-        !self.name.trim().is_empty() && self.name != describe(self.duration)
+        let trimmed = self.name.trim();
+        !trimmed.is_empty() && trimmed != describe(self.duration)
     }
 
     pub fn ringing(&self) -> bool {
@@ -416,7 +418,7 @@ pub fn time_and_name(words: &[String]) -> Option<(u64, String)> {
         Some(both) => (both, 2),
         None => (words.first()?.clone(), 1),
     };
-    let mut ms = parse_duration(&time)?;
+    let mut ms = parse_duration(&time);
     // A bare number stands alone: whatever follows it is the name.
     while !number(&time) {
         let joined = words.get(used).filter(|w| {
@@ -424,17 +426,23 @@ pub fn time_and_name(words: &[String]) -> Option<(u64, String)> {
         });
         let Some((piece, len)) = pair(used).map(|p| (p, 2)).or_else(|| Some((joined?.clone(), 1))) else { break };
         let longer = format!("{time} {piece}");
-        let Some(total) = parse_duration(&longer) else { break };
-        (time, ms, used) = (longer, total, used + len);
+        // Keep extending across a leading zero unit such as "0m 30s" or "0h 15m".
+        if let Some(total) = parse_duration(&longer) {
+            (time, ms, used) = (longer, Some(total), used + len);
+        } else if ms.is_none() && longer.split_whitespace().all(|w| number(w) || unit(&w.to_lowercase()).is_some() || w.ends_with(|c: char| c.is_alphabetic())) {
+            (time, used) = (longer, used + len);
+        } else {
+            break;
+        }
     }
     // A trailing bare number is the next unit down ("1h 30"), unless a name follows it.
     if !number(&time) && words[used..].len() == 1 && number(&words[used])
         && let Some(total) = parse_duration(&format!("{time} {}", words[used]))
     {
-        ms = total;
+        ms = Some(total);
         used += 1;
     }
-    Some((ms, words[used..].join(" ")))
+    Some((ms?, words[used..].join(" ")))
 }
 
 /// Accepts "25" (minutes), "90s", "1h30m", "1h 5m 10s", "5:00" and "1:30:00".

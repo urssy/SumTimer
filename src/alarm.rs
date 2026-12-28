@@ -64,7 +64,9 @@ impl App {
         let here = ctx.input(|i| i.viewport().outer_rect).map(|r| screen_at(&self.screens, r.center(), self.monitor));
         // A window is put on a monitor by its number: asking for a position is
         // not enough, the window manager picks its own.
-        let mine = here.and_then(|h| self.screens.iter().position(|s| *s == h));
+        let mine = here
+            .and_then(|h| self.screens.iter().position(|s| *s == h))
+            .or_else(|| (!self.screens.is_empty()).then_some(self.primary.min(self.screens.len() - 1)));
         let mut dismiss_all = false;
         for i in 0..self.screens.len() {
             if mine.is_some_and(|m| m != i) {
@@ -89,8 +91,13 @@ impl App {
             builder = builder.with_monitor(i);
         }
         ctx.show_viewport_immediate(ViewportId::from_hash_of("alarm"), builder, |ui, _| {
-            // Keyboard focus, so Esc works without clicking first.
-            if appeared || (!armed && !ui.input(|i| i.focused)) {
+            // Keyboard focus, so Esc works without clicking first (throttled while waiting).
+            let need_focus = appeared
+                || (!armed
+                    && !ui.input(|i| i.focused)
+                    && self.last_focus.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(250)));
+            if need_focus {
+                self.last_focus = Some(Instant::now());
                 ui.ctx().send_viewport_cmd(ViewportCommand::Focus);
             }
             let look = theme::get();

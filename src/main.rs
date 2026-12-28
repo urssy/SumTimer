@@ -40,14 +40,22 @@ fn main() -> ExitCode {
         Some("--background") => Command::Show,
         Some("list") => {
             let now = store::now_ms();
-            for t in store::peek(&dir).timers {
+            let book = match store::try_peek(&dir) {
+                Ok(book) => book,
+                Err(e) => {
+                    eprintln!("sumtimer: cannot read state: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            for t in book.timers {
                 let state = match t.phase {
                     Phase::Ready => "ready",
                     Phase::Running { deadline } if deadline > now => "running",
                     Phase::Paused { .. } => "paused",
                     _ => "ringing",
                 };
-                println!("{}\t{}\t{state}\t{}", t.id, format_countdown(t.remaining(now)), t.name);
+                let clean: String = t.name.chars().map(|c| if c == '\t' || c == '\n' || c == '\r' { ' ' } else { c }).collect();
+                println!("{}\t{}\t{state}\t{clean}", t.id, format_countdown(t.remaining(now)));
             }
             return ExitCode::SUCCESS;
         }
@@ -99,12 +107,17 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let background = args.first().is_some_and(|a| a == "--background");
-    if (!background && !first || matches!(command, Command::Start { .. }))
-        && let Err(e) = store::send(&dir, &command)
-    {
-        eprintln!("sumtimer: {e}");
-        return ExitCode::FAILURE;
-    }
+    let sent = if !background && !first || matches!(command, Command::Start { .. }) {
+        match store::send(&dir, &command) {
+            Ok(path) => Some(path),
+            Err(e) => {
+                eprintln!("sumtimer: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
     if !first {
         return ExitCode::SUCCESS;
     }
@@ -112,6 +125,9 @@ fn main() -> ExitCode {
     if matches!(command, Command::Start { .. }) {
         drop(lock);
         if let Err(e) = open_in_background() {
+            if let Some(path) = sent {
+                let _ = std::fs::remove_file(path);
+            }
             eprintln!("sumtimer: could not open the widget: {e}");
             return ExitCode::FAILURE;
         }

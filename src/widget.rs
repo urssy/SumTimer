@@ -359,6 +359,9 @@ impl App {
 
     /// The minimised strip: one line per timer, soonest first.
     pub fn mini(&mut self, ui: &mut Ui, card: Rect, usable: Vec2) -> Vec2 {
+        if self.book.ringing().next().is_some() {
+            return vec2(MINI_W, 16.0 + MINI_ROW) + Vec2::splat(MINI_MARGIN * 2.0);
+        }
         let look = theme::get();
         let now = store::now_ms();
         let mut rows: Vec<(f32, Color32, String, String, bool)> = Vec::new();
@@ -413,7 +416,13 @@ impl App {
         if self.book.muted {
             let y = if rows.is_empty() { card.center().y + 16.0 } else { row_at(lines) };
             glass::trace::add("muted", pos2(card.center().x, y));
-            p.text(pos2(card.center().x, y), Align2::CENTER_CENTER, "Sound off", bold(11.0), look.red_text());
+            let rect = Rect::from_center_size(pos2(card.center().x, y), vec2(80.0, MINI_ROW));
+            let resp = ui.interact(rect, ui.scope_id().with("mini_unmute"), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Unmute"));
+            ui.painter().text(pos2(card.center().x, y), Align2::CENTER_CENTER, "Sound off", bold(11.0), look.red_text());
+            if resp.clicked() {
+                self.book.muted = false;
+            }
             lines += 1;
         }
         let width = if rows.is_empty() { 110.0 } else { MINI_W };

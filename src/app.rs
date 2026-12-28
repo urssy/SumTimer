@@ -64,11 +64,11 @@ pub struct App {
     work: Option<[f32; 4]>,
     /// Every monitor, in points.
     pub screens: Vec<Rect>,
-    primary: usize,
+    pub primary: usize,
     pub monitor: Vec2,
     native_glass: bool,
     tray: Option<tray::Tray>,
-    tray_failed: bool,
+    pub tray_failed: bool,
     tray_send: mpsc::Sender<Action>,
     tray_actions: mpsc::Receiver<Action>,
     font_applied: String,
@@ -88,9 +88,11 @@ pub struct App {
     pub ringing_since: Option<Instant>,
     /// Measured height of the alarm card.
     pub alarm_height: f32,
-    /// Heights in the open panel: around the scrolling part, and of it.
-    pub panel_chrome: f32,
+    /// Heights in the open panel per tab: around the scrolling part, and of it.
+    pub panel_chrome: [f32; 3],
     pub list_used: f32,
+    pub login_error: Option<String>,
+    save_error: Option<String>,
     /// Window id, for the widget hints.
     xid: Option<u32>,
     hints_due: Option<Instant>,
@@ -116,8 +118,11 @@ pub struct App {
     clock: Option<(u64, u64)>,
     /// Something is counting, so the heartbeat thread must keep waking us.
     busy: Arc<AtomicBool>,
+    /// Set by the heartbeat thread when a `.cmd` file appears in `inbox/`.
+    inbox_ready: Arc<AtomicBool>,
     /// Alarms on the card, so a new one can hold the buttons again.
     pub ringing_ids: Vec<u64>,
+    pub last_focus: Option<Instant>,
 }
 
 impl App {
@@ -130,12 +135,17 @@ impl App {
         let (ctx, inbox) = (cc.egui_ctx.clone(), dir.join("inbox"));
         let busy = Arc::new(AtomicBool::new(true));
         let counting = busy.clone();
+        let inbox_ready = Arc::new(AtomicBool::new(true));
+        let flag = inbox_ready.clone();
         std::thread::spawn(move || {
             for beat in (1..=5u8).cycle() {
                 std::thread::sleep(Duration::from_millis(200));
                 let asked = std::fs::read_dir(&inbox).is_ok_and(|d| {
                     d.flatten().any(|e| e.path().extension().is_some_and(|x| x == "cmd"))
                 });
+                if asked {
+                    flag.store(true, Ordering::Release);
+                }
                 if asked || beat == 5 && counting.load(Ordering::Relaxed) {
                     ctx.request_repaint();
                 }
@@ -151,7 +161,7 @@ impl App {
             book,
             dir,
             wallpaper: None,
-            system_dark: true,
+            system_dark: platform::initial_dark(),
             work: None,
             primary: 0,
             screens: Vec::new(),
@@ -172,8 +182,10 @@ impl App {
             quitting: false,
             ringing_since: None,
             alarm_height: 200.0,
-            panel_chrome: 240.0,
+            panel_chrome: [240.0; 3],
             list_used: 0.0,
+            login_error: None,
+            save_error: None,
             xid: platform::x11_window(cc),
             hints_due: Some(Instant::now() + Duration::from_millis(500)),
             expanded: false,
@@ -190,7 +202,9 @@ impl App {
             scripts,
             clock: None,
             busy,
+            inbox_ready,
             ringing_ids: Vec::new(),
+            last_focus: None,
         }
     }
 
@@ -283,8 +297,17 @@ impl App {
     fn save_if_changed(&mut self) {
         if self.book != self.saved {
             match store::save(&self.dir, &self.book) {
-                Ok(()) => self.saved = self.book.clone(),
-                Err(e) => eprintln!("sumtimer: could not save: {e}"),
+                Ok(()) => {
+                    self.saved = self.book.clone();
+                    self.save_error = None;
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    if self.save_error.as_deref() != Some(msg.as_str()) {
+                        eprintln!("sumtimer: could not save: {msg}");
+                        self.save_error = Some(msg);
+                    }
+                }
             }
         }
     }
@@ -360,7 +383,12 @@ impl App {
 
     fn outside_requests(&mut self, ctx: &egui::Context) {
         let now = store::now_ms();
-        for command in store::receive(&self.dir) {
+        let cmds = if self.inbox_ready.swap(false, Ordering::AcqRel) {
+            store::receive(&self.dir)
+        } else {
+            Vec::new()
+        };
+        for command in cmds {
             match command {
                 Command::Start { name, ms } => {
                     self.book.add(&name, ms, now);
@@ -487,10 +515,11 @@ impl App {
                 to.y.clamp(area.top(), (area.bottom() - size.y).max(area.top())),
             )
         };
+        let pointer_down = ctx.input(|i| i.pointer.any_down());
         let changed = self.applied.is_none_or(|(s, t, p)| {
-            (s - size).length() > 0.5 || (t - to).length() > 0.5 || (p - ppp).abs() > 0.001
+            (s - size).length() > 0.5 || (t - to).length() > 0.5 || (!pointer_down && (p - ppp).abs() > 0.001)
         });
-        if changed {
+        if changed && !(pointer_down && !self.expanded && !self.book.mini && self.applied.is_some_and(|(_, _, p)| (p - ppp).abs() > 0.001)) {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(to));
             self.applied = Some((size, to, ppp));
@@ -499,12 +528,12 @@ impl App {
         }
         // At rest: remember where the user dragged the widget.
         let Some(outer) = outer else { return };
-        let dragged = !self.expanded
-            && !self.book.mini
-            && (outer.min - to).length() > 1.5
-            && (outer.size() - size).length() < 2.0
-            && Instant::now() > self.settle_until
-            && !ctx.input(|i| i.pointer.any_down());
+        let moved = !self.expanded && !self.book.mini && (outer.min - to).length() > 1.5 && (outer.size() - size).length() < 2.0;
+        let now_i = Instant::now();
+        if moved && now_i <= self.settle_until {
+            ctx.request_repaint_after(self.settle_until - now_i + Duration::from_millis(20));
+        }
+        let dragged = moved && now_i > self.settle_until && !pointer_down;
         if dragged {
             let screen = screen_of(outer.center());
             let right = outer.center().x > screen.center().x;

@@ -239,6 +239,16 @@ pub enum Desktop {
     WorkArea([f32; 4]),
 }
 
+/// Reads the desktop's theme once at startup so Light mode does not flash Dark.
+/// Defaults to Dark when unavailable or unset, matching Windows.
+pub fn initial_dark() -> bool {
+    if cfg!(target_os = "linux") {
+        gsettings("org.gnome.desktop.interface", "color-scheme").is_none_or(|s| !s.contains("light"))
+    } else {
+        true
+    }
+}
+
 /// Follows the desktop's light or dark style, wallpaper and free area on a
 /// thread, so none of it ever stalls the window. Only Linux needs it: elsewhere
 /// the OS blurs for us and reports its own theme.
@@ -252,16 +262,17 @@ pub fn watch_desktop(wake: egui::Context) -> mpsc::Receiver<Desktop> {
             let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
             let settings = store::xdg("XDG_CONFIG_HOME", ".config").map(|d| d.join("dconf/user"));
             let (mut seen, mut wallpaper) = (None, None::<String>);
+            let mut x11 = WorkAreaReader::new();
             for round in (0..15u8).cycle() {
                 let send = |what| {
                     let _ = tx.send(what);
                     wake.request_repaint();
                 };
                 let stamp = settings.as_deref().and_then(modified);
-                if stamp.is_none() || stamp != seen || round == 0 {
+                if (stamp.is_some() && stamp != seen) || round == 0 {
                     seen = stamp;
                     let now_dark = gsettings("org.gnome.desktop.interface", "color-scheme")
-                        .is_some_and(|s| s.contains("dark"));
+                        .is_none_or(|s| !s.contains("light"));
                     if dark != Some(now_dark) {
                         dark = Some(now_dark);
                         send(Desktop::Dark(now_dark));
@@ -283,7 +294,7 @@ pub fn watch_desktop(wake: egui::Context) -> mpsc::Receiver<Desktop> {
                     }
                     None => {}
                 }
-                let now_area = work_area();
+                let now_area = x11.read();
                 if area != now_area {
                     area = now_area;
                     if let Some(a) = now_area {
@@ -307,7 +318,8 @@ fn wallpaper_path(dark: bool) -> Option<String> {
         let text = std::fs::read_to_string(path).ok()?;
         let from = text.find("<file>")? + "<file>".len();
         let end = text[from..].find("</file>")?;
-        return Some(text[from..from + end].trim().to_owned());
+        let raw = text[from..from + end].trim();
+        return Some(raw.replace("&amp;", "&").replace("&apos;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">"));
     }
     Some(path)
 }
@@ -320,20 +332,41 @@ fn blurred_wallpaper(path: &str) -> Option<egui::ColorImage> {
     Some(egui::ColorImage::from_rgba_unmultiplied(size, small.as_raw()))
 }
 
-fn work_area() -> Option<[f32; 4]> {
+struct WorkAreaReader {
     #[cfg(target_os = "linux")]
-    {
-        use x11rb::connection::Connection;
-        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
-        let (conn, screen) = x11rb::connect(None).ok()?;
-        let root = conn.setup().roots[screen].root;
-        let atom = conn.intern_atom(false, b"_NET_WORKAREA").ok()?.reply().ok()?.atom;
-        let reply = conn.get_property(false, root, atom, AtomEnum::CARDINAL, 0, 4).ok()?.reply().ok()?;
-        let v: Vec<f32> = reply.value32()?.map(|v| v as f32).collect();
-        return v.try_into().ok();
+    conn: Option<(x11rb::rust_connection::RustConnection, u32, u32)>,
+}
+
+impl WorkAreaReader {
+    fn new() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            conn: None,
+        }
     }
-    #[allow(unreachable_code)]
-    None
+
+    fn read(&mut self) -> Option<[f32; 4]> {
+        #[cfg(target_os = "linux")]
+        {
+            use x11rb::connection::Connection;
+            use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+            if self.conn.is_none() {
+                let (conn, screen) = x11rb::connect(None).ok()?;
+                let root = conn.setup().roots[screen].root;
+                let atom = conn.intern_atom(false, b"_NET_WORKAREA").ok()?.reply().ok()?.atom;
+                self.conn = Some((conn, root, atom));
+            }
+            let (conn, root, atom) = self.conn.as_ref()?;
+            let Some(reply) = conn.get_property(false, *root, *atom, AtomEnum::CARDINAL, 0, 4).ok().and_then(|c| c.reply().ok()) else {
+                self.conn = None;
+                return None;
+            };
+            let v: Vec<f32> = reply.value32()?.map(|v| v as f32).collect();
+            return v.try_into().ok();
+        }
+        #[allow(unreachable_code)]
+        None
+    }
 }
 
 fn percent_decode(text: &str) -> String {
@@ -455,9 +488,11 @@ pub fn set_start_at_login(on: bool) -> std::io::Result<()> {
     if shown.chars().any(|c| c.is_control() || "\"`$\\%".contains(c)) {
         return Err(std::io::Error::other("the program's path has characters a login entry cannot hold"));
     }
-    std::fs::write(file, format!(
+    let tmp = file.with_extension("tmp");
+    std::fs::write(&tmp, format!(
         "[Desktop Entry]\nType=Application\nName=SumTimer\nExec=\"{}\"\nIcon=sumtimer\nX-GNOME-Autostart-enabled=true\n",
-        exe.display()))
+        exe.display()))?;
+    std::fs::rename(tmp, file)
 }
 
 /// Native blur behind the window where the OS offers it.
