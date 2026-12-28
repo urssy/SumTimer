@@ -136,7 +136,7 @@ impl Stopwatch {
         self.acc.saturating_add(self.started.map_or(0, |s| now.saturating_sub(s)))
     }
     pub fn current_lap(&self, now: u64) -> u64 {
-        self.elapsed(now).saturating_sub(self.laps.iter().sum())
+        self.elapsed(now).saturating_sub(self.laps.iter().copied().fold(0u64, u64::saturating_add))
     }
     pub fn toggle(&mut self, now: u64) {
         if self.running() {
@@ -163,11 +163,11 @@ impl Stopwatch {
     }
     /// The laps, and the one under way, ready to paste into a spreadsheet.
     pub fn laps_text(&self, now: u64) -> String {
-        let mut total = 0;
+        let mut total = 0u64;
         let mut out = String::from("Lap\tLap time\tTotal");
         let under_way = Some(self.current_lap(now)).filter(|&lap| lap > 0);
         for (i, lap) in self.laps.iter().copied().chain(under_way).enumerate() {
-            total += lap;
+            total = total.saturating_add(lap);
             out += &format!("\n{}\t{}\t{}", i + 1, format_stopwatch(lap), format_stopwatch(total));
         }
         out
@@ -323,7 +323,7 @@ impl Book {
         }
         let duration = duration.min(MAX_MS);
         let id = self.next_id;
-        self.next_id += 1;
+        self.next_id = self.next_id.saturating_add(1);
         let name: String = name.trim().chars().take(MAX_NAME).collect();
         let name = if name.is_empty() { describe(duration) } else { name };
         let mut timer = Timer { id, name, duration, phase: Phase::Ready, repeat: false, span: 0 };

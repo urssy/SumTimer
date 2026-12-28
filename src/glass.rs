@@ -292,6 +292,10 @@ pub fn segmented(ui: &mut Ui, width: f32, labels: &[&str], chosen: usize) -> Opt
         let response = at(ui, rect, label);
         if i == chosen {
             ui.painter().rect_filled(rect, 12, look.raised());
+        } else if response.is_pointer_button_down_on() {
+            ui.painter().rect_filled(rect, 12, look.fill(32));
+        } else if response.hovered() {
+            ui.painter().rect_filled(rect, 12, look.fill(18));
         }
         let color = if i == chosen { look.text() } else { look.muted() };
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, bold(12.0), color);

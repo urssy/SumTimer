@@ -253,7 +253,7 @@ impl App {
         glass::digits(ui.painter(), area.center(), &text, size, look.text());
         ui.horizontal(|ui| {
             let half = vec2((width - 8.0) / 2.0, 36.0);
-            let idle = !sw.running() && sw.elapsed(now) == 0;
+            let idle = !sw.running() && sw.elapsed(now) == 0 && sw.laps.is_empty();
             let label = if sw.running() || idle { "Lap" } else { "Reset" };
             ui.add_enabled_ui(!idle, |ui| {
                 if glass::pill(ui, label, half, None, 13.5).clicked() {
@@ -322,14 +322,14 @@ impl App {
         }
 
         let row = line(ui, "Colour");
-        for (i, (name, color)) in SWATCHES.iter().enumerate() {
+        for (i, (name, _)) in SWATCHES.iter().enumerate() {
             let step = (CONTROL - 24.0) / (SWATCHES.len() - 1) as f32;
             let center = pos2(row.right() - CONTROL + 12.0 + step * i as f32, row.center().y);
             let spot = Rect::from_center_size(center, Vec2::splat(24.0));
             let response = ui.interact(spot, ui.scope_id().with(name), Sense::click());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *name));
             glass::trace::add(&format!("swatch:{name}"), center);
-            ui.painter().circle_filled(center, 9.0, *color);
+            ui.painter().circle_filled(center, 9.0, theme::accent(i as u8, look.dark));
             if usize::from(self.book.settings.accent) == i {
                 ui.painter().circle_stroke(center, 12.0, Stroke::new(2.0, look.text()));
             }
@@ -371,7 +371,9 @@ impl App {
         let button = Rect::from_min_size(pos2(row.right() - CONTROL, row.center().y - 14.0), vec2(CONTROL, 28.0));
         let chosen_font = self.book.settings.font.clone();
         glass::trace::add("font", button.center());
-        if glass::capsule(ui, button, "", None, 12.0).clicked() {
+        let font_btn = glass::capsule(ui, button, "", None, 12.0);
+        font_btn.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &chosen_font));
+        if font_btn.clicked() {
             self.fonts_open = !self.fonts_open;
             self.font_filter.clear();
         }

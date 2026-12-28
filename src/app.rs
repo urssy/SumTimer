@@ -211,6 +211,9 @@ impl App {
     }
 
     pub fn open_panel(&mut self, ctx: &egui::Context) {
+        if self.book.ringing().next().is_some() {
+            return;
+        }
         self.expanded = true;
         self.expanded_since = Instant::now();
         self.had_focus = false;
@@ -298,7 +301,7 @@ impl App {
             ctx.input(|i| {
                 i.events.iter().any(|e| {
                     matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, modifiers, .. }
-                        if *k == key && modifiers.command == command && !modifiers.alt)
+                        if *k == key && modifiers.command == command && !modifiers.alt && (command || !modifiers.shift))
                 })
             })
         };
@@ -342,7 +345,7 @@ impl App {
         if pressed(Key::N) {
             self.open_new(ctx);
         }
-        if self.book.stopwatch_tab && !self.settings_open {
+        if self.book.stopwatch_tab && !self.settings_open && !self.book.mini {
             let sw = &mut self.book.stopwatch;
             // Space on a focused button already presses that button.
             let free = ctx.memory(|m| m.focused().is_none());
@@ -389,6 +392,7 @@ impl App {
                 }
                 Action::Settings => {
                     self.settings_open = true;
+                    self.login = platform::starts_at_login();
                     self.open_panel(ctx);
                 }
                 Action::Quit => self.ask_quit(ctx),

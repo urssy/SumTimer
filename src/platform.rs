@@ -142,11 +142,17 @@ impl Alarm {
         self.preview = self.player.is_some();
     }
 
-    fn spawn(&self) -> Option<Child> {
+    fn spawn(&mut self) -> Option<Child> {
         let players: &[&str] = if cfg!(windows) { &["powershell"] } else { &["pw-play", "paplay", "aplay"] };
-        players.iter().cycle().skip(self.choice % players.len()).take(players.len()).find_map(|player| {
-            player_command(player, &self.file).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
-        })
+        let start = self.choice % players.len();
+        for step in 0..players.len() {
+            let idx = (start + step) % players.len();
+            if let Ok(child) = player_command(players[idx], &self.file).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                self.choice = idx;
+                return Some(child);
+            }
+        }
+        None
     }
 
     fn stop(&mut self) {
@@ -190,8 +196,12 @@ impl Alarm {
                     self.missed();
                 }
             }
-        } else if !self.preview {
-            self.stop();
+        } else {
+            if !self.preview {
+                self.stop();
+            }
+            self.misses = 0;
+            self.failed = None;
         }
     }
 }

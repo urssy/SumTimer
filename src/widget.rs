@@ -56,7 +56,8 @@ fn dial(ui: &mut Ui, center: Pos2, radius: f32, left: f32, color: Color32, time:
     let size = match time.len() {
         0..=5 => radius * 0.48,
         6..=7 => radius * 0.38,
-        _ => radius * 0.31,
+        8..=9 => radius * 0.31,
+        _ => radius * 0.25,
     };
     glass::digits(p, center - vec2(0.0, radius * 0.1), time, size, look.text());
     let line = center + vec2(0.0, radius * 0.36);
@@ -181,9 +182,9 @@ impl App {
             }
         }
         if self.book.muted {
-            // Fixed position beside where the minimise button appears on hover,
+            // Fixed position clear of both the minimise button and ring 0's arc,
             // so hovering never slides the mute mark out from under the pointer.
-            let corner = Rect::from_min_size(card.min + vec2(34.0, 9.0), Vec2::splat(20.0));
+            let corner = Rect::from_min_size(card.min + vec2(32.0, 7.0), Vec2::splat(18.0));
             if glass::icon(ui, corner, Icon::Muted, "muted", None).clicked() {
                 self.book.muted = false;
             }
@@ -258,7 +259,7 @@ impl App {
         let wide = glass::digits_width(p, &time, 19.0);
         let start = row.right() - if over { 30.0 } else { 6.0 } - wide;
         let from = row.left() + 40.0;
-        glass::label(p, pos2(from, row.center().y), Align2::LEFT_CENTER, start - 8.0 - from, &under,
+        glass::label(p, pos2(from, row.center().y), Align2::LEFT_CENTER, (start - 8.0 - from).max(12.0), &under,
             FontId::proportional(13.0), look.muted());
         glass::digits(p, pos2(start + wide / 2.0, row.center().y), &time, 19.0, look.text());
         let cross = Rect::from_center_size(pos2(row.right() - 13.0, row.center().y), Vec2::splat(20.0));
@@ -304,10 +305,14 @@ impl App {
         let now = store::now_ms();
         let sw = &self.book.stopwatch;
         let elapsed = sw.elapsed(now);
-        let idle = !sw.running() && elapsed == 0;
+        let idle = !sw.running() && elapsed == 0 && sw.laps.is_empty();
         let center = pos2(card.center().x, card.top() + 70.0);
         // The ring fills once a minute.
-        let left = if idle { 1.0 } else { (elapsed % 60_000) as f32 / 60_000.0 };
+        let left = if idle || (elapsed > 0 && elapsed % 60_000 == 0) {
+            1.0
+        } else {
+            (elapsed % 60_000) as f32 / 60_000.0
+        };
         let (under, mark) = if sw.running() {
             ("Stop", Mark::Pause)
         } else if idle {
@@ -357,17 +362,29 @@ impl App {
         let look = theme::get();
         let now = store::now_ms();
         let mut rows: Vec<(f32, Color32, String, String, bool)> = Vec::new();
-        let sw = &self.book.stopwatch;
-        if sw.running() || sw.elapsed(now) > 0 {
-            let left = (sw.elapsed(now) % 60_000) as f32 / 60_000.0;
-            let color = if sw.running() { look.accent } else { look.paused() };
-            rows.push((left, color, format_stopwatch(sw.elapsed(now)), "Stopwatch".into(), sw.running()));
-        }
         let mut timers = self.book.timers.clone();
         timers.sort_by_key(|t| (!t.ringing(), t.remaining(now)));
-        for t in &timers {
+        let sw = &self.book.stopwatch;
+        let sw_row = (sw.running() || sw.elapsed(now) > 0 || !sw.laps.is_empty()).then(|| {
+            let elapsed = sw.elapsed(now);
+            let left = if elapsed > 0 && elapsed % 60_000 == 0 {
+                1.0
+            } else {
+                (elapsed % 60_000) as f32 / 60_000.0
+            };
+            let color = if sw.running() { look.accent } else { look.paused() };
+            (left, color, format_stopwatch(elapsed), "Stopwatch".into(), sw.running())
+        });
+        for t in timers.iter().filter(|t| t.ringing()) {
             let (color, _, left) = state_of(t, now);
-            let live = matches!(t.phase, Phase::Running { .. } | Phase::Ringing { .. });
+            rows.push((left, color, format_countdown(t.remaining(now)), title(t), true));
+        }
+        if let Some(row) = sw_row {
+            rows.push(row);
+        }
+        for t in timers.iter().filter(|t| !t.ringing()) {
+            let (color, _, left) = state_of(t, now);
+            let live = matches!(t.phase, Phase::Running { .. });
             rows.push((left, color, format_countdown(t.remaining(now)), title(t), live));
         }
         let fits = ((usable.y * 0.5 - 16.0) / MINI_ROW).max(1.0) as usize;
@@ -393,9 +410,10 @@ impl App {
         }
         glass::trace::add("mini", card.center());
         let mut lines = (shown + usize::from(shown < rows.len())).max(1);
-        if self.book.muted && !rows.is_empty() {
-            glass::trace::add("muted", pos2(card.center().x, row_at(lines)));
-            p.text(pos2(card.center().x, row_at(lines)), Align2::CENTER_CENTER, "Sound off", bold(11.0), look.red_text());
+        if self.book.muted {
+            let y = if rows.is_empty() { card.center().y + 16.0 } else { row_at(lines) };
+            glass::trace::add("muted", pos2(card.center().x, y));
+            p.text(pos2(card.center().x, y), Align2::CENTER_CENTER, "Sound off", bold(11.0), look.red_text());
             lines += 1;
         }
         let width = if rows.is_empty() { 110.0 } else { MINI_W };

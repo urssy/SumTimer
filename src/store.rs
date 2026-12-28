@@ -72,6 +72,9 @@ pub fn load(dir: &Path) -> Book {
             for t in &mut book.timers {
                 t.duration = t.duration.clamp(1, crate::core::MAX_MS);
                 t.span = t.span.min(crate::core::MAX_MS);
+                if let crate::core::Phase::Paused { remaining } = &mut t.phase {
+                    *remaining = (*remaining).min(crate::core::MAX_MS);
+                }
                 t.name = t.name.chars().take(crate::core::MAX_NAME).collect();
                 next = next.max(t.id.saturating_add(1));
             }
