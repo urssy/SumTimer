@@ -364,16 +364,18 @@ impl Book {
         self.timers.iter().filter(|t| t.ringing())
     }
 
-    /// The computer's clock was set back by `by`: move what is counting with it,
-    /// so nothing rings late and the stopwatch does not stand still.
-    pub fn clock_set_back(&mut self, by: u64) {
+    /// The computer's clock was moved by `by` (negative is back): move what is
+    /// counting with it, so nothing rings early or late and the stopwatch keeps
+    /// its time.
+    pub fn clock_moved(&mut self, by: i64) {
+        let shift = |at: &mut u64| *at = at.saturating_add_signed(by);
         for t in &mut self.timers {
             if let Phase::Running { deadline } = &mut t.phase {
-                *deadline = deadline.saturating_sub(by);
+                shift(deadline);
             }
         }
         if let Some(started) = &mut self.stopwatch.started {
-            *started = started.saturating_sub(by);
+            shift(started);
         }
     }
 
@@ -393,25 +395,42 @@ fn unit(word: &str) -> Option<u64> {
 }
 
 /// The time and the name in `start <time> [name]`, where the time may be spread
-/// over several words: `1h 30m tea`, `10 minutes break`.
+/// over several words: `2 hr exam`, `1h 30m tea`, `10 minutes break`.
 pub fn time_and_name(words: &[String]) -> Option<(u64, String)> {
-    let mut time = words.first()?.clone();
+    let number = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());
+    // A number and the word for its unit, as in "2 hr".
+    let pair = |at: usize| {
+        let (count, word) = (words.get(at)?, words.get(at + 1)?);
+        (number(count) && unit(&word.to_lowercase()).is_some()).then(|| format!("{count} {word}"))
+    };
+    let (mut time, mut used) = match pair(0) {
+        Some(both) => (both, 2),
+        None => (words.first()?.clone(), 1),
+    };
     let mut ms = parse_duration(&time)?;
-    let mut used = 1;
-    for word in &words[1..] {
-        let amount = word.starts_with(|c: char| c.is_ascii_digit()) && word.ends_with(|c: char| c.is_alphabetic());
-        let spelt = word.len() > 2 && unit(&word.to_lowercase()).is_some();
-        let longer = format!("{time} {word}");
-        match parse_duration(&longer).filter(|_| amount || spelt) {
-            Some(total) => (time, ms, used) = (longer, total, used + 1),
-            None => break,
-        }
+    // A bare number stands alone: whatever follows it is the name.
+    while !number(&time) {
+        let joined = words.get(used).filter(|w| {
+            w.starts_with(|c: char| c.is_ascii_digit()) && w.ends_with(|c: char| c.is_alphabetic())
+        });
+        let Some((piece, len)) = pair(used).map(|p| (p, 2)).or_else(|| Some((joined?.clone(), 1))) else { break };
+        let longer = format!("{time} {piece}");
+        let Some(total) = parse_duration(&longer) else { break };
+        (time, ms, used) = (longer, total, used + len);
     }
     Some((ms, words[used..].join(" ")))
 }
 
 /// Accepts "25" (minutes), "90s", "1h30m", "1h 5m 10s", "5:00" and "1:30:00".
 pub fn parse_duration(text: &str) -> Option<u64> {
+    // "5 30" is two numbers, not five hundred and thirty.
+    let mut words = text.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        let next = words.peek().and_then(|w| w.chars().next());
+        if word.ends_with(|c: char| c.is_ascii_digit()) && next.is_some_and(|c| c.is_ascii_digit()) {
+            return None;
+        }
+    }
     let text: String = text.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
     if text.is_empty() {
         return None;

@@ -2,7 +2,7 @@
 
 use crate::app::{App, screen_at};
 use crate::glass::{self, Backdrop, bold};
-use crate::theme::{self, RED};
+use crate::theme;
 use eframe::egui;
 use std::time::Instant;
 use egui::{Color32, Key, Rect, UiBuilder, ViewportCommand, ViewportId, vec2};
@@ -34,10 +34,12 @@ impl App {
                     Phase::Ringing { since } => now.saturating_sub(since) / 60_000,
                     _ => 0,
                 };
+                // A name cleared in the panel still needs something to show.
+                let name = if t.name.trim().is_empty() { describe(t.duration) } else { t.name.clone() };
                 let name = match late {
-                    0 => t.name.clone(),
-                    1..60 => format!("{} · {late} min ago", t.name),
-                    _ => format!("{} · {} h ago", t.name, late / 60),
+                    0 => name,
+                    1..60 => format!("{name} · {late} min ago"),
+                    _ => format!("{name} · {} h ago", late / 60),
                 };
                 (t.id, name, t.duration, t.repeat)
             })
@@ -56,6 +58,8 @@ impl App {
         // A key or click already on its way must not dismiss what just appeared.
         let held = self.ringing_since.map_or(0, |since| since.elapsed().as_millis());
         let (ready, armed) = (held > 600, held > 1200);
+        // The alarm is never see-through.
+        theme::set(theme::Palette { solid: 1.0, ..theme::get() });
         let here = ctx.input(|i| i.viewport().outer_rect).map(|r| screen_at(&self.screens, r.center(), self.monitor));
         // A window is put on a monitor by its number: asking for a position is
         // not enough, the window manager picks its own.
@@ -100,7 +104,7 @@ impl App {
                         self.alarm.broken().then_some("No sound: no audio player could play")
                     };
                     if let Some(why) = silent {
-                        ui.label(egui::RichText::new(why).font(bold(13.0)).color(RED));
+                        ui.label(egui::RichText::new(why).font(bold(13.0)).color(theme::get().red_text()));
                     }
                 });
                 // Room for the title, "Dismiss all" and the margins.
@@ -160,7 +164,7 @@ impl App {
             glass::trace::add("card:max", card.max);
             glass::trace::flush("alarm", ui.ctx().pixels_per_point());
             // Closing the card counts as dismissing it.
-            if ui.input(|i| i.viewport().close_requested()) {
+            if armed && ui.input(|i| i.viewport().close_requested()) {
                 for (id, ..) in &ringing {
                     self.book.dismiss(*id, now);
                 }

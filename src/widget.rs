@@ -250,13 +250,15 @@ impl App {
         glass::trace::add(&id, ring);
         let paused = matches!(t.phase, Phase::Paused { .. });
         let under = if paused { format!("Paused · {}", title(t)) } else { title(t) };
-        glass::label(p, pos2(row.left() + 40.0, row.center().y), Align2::LEFT_CENTER, row.width() - 134.0,
-            &under, FontId::proportional(13.0), look.muted());
         let time = format_countdown(t.remaining(now));
         glass::trace::add(&format!("digits:{time}"), ring);
         let over = pointer.is_some_and(|p| row.contains(p));
-        let end = row.right() - if over { 30.0 } else { 6.0 };
-        p.text(pos2(end, row.center().y), Align2::RIGHT_CENTER, &time, bold(19.0), look.text());
+        let digits = p.layout_no_wrap(time, bold(19.0), look.text());
+        let start = row.right() - if over { 30.0 } else { 6.0 } - digits.size().x;
+        let from = row.left() + 40.0;
+        glass::label(p, pos2(from, row.center().y), Align2::LEFT_CENTER, start - 8.0 - from, &under,
+            FontId::proportional(13.0), look.muted());
+        p.galley(pos2(start, row.center().y - digits.size().y / 2.0), digits, look.text());
         let cross = Rect::from_center_size(pos2(row.right() - 13.0, row.center().y), Vec2::splat(20.0));
         if over && glass::icon(ui, cross, Icon::Close, &format!("delete:{slot}"), None).clicked() {
             self.book.remove(t.id);
@@ -391,7 +393,7 @@ impl App {
         let mut lines = (shown + usize::from(shown < rows.len())).max(1);
         if self.book.muted && !rows.is_empty() {
             glass::trace::add("muted", pos2(card.center().x, row_at(lines)));
-            p.text(pos2(card.center().x, row_at(lines)), Align2::CENTER_CENTER, "Sound off", bold(11.0), RED);
+            p.text(pos2(card.center().x, row_at(lines)), Align2::CENTER_CENTER, "Sound off", bold(11.0), look.red_text());
             lines += 1;
         }
         let width = if rows.is_empty() { 110.0 } else { MINI_W };

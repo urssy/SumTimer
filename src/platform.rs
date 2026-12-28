@@ -186,10 +186,23 @@ fn gsettings(schema: &str, key: &str) -> Option<String> {
     Some(String::from_utf8(out.stdout).ok()?.trim().trim_matches('\'').to_owned())
 }
 
+/// Time since the computer started, sleep included. Setting the clock does not
+/// change it.
+pub fn since_boot_ms() -> Option<u64> {
+    if cfg!(target_os = "linux") {
+        let text = std::fs::read_to_string("/proc/uptime").ok()?;
+        Some((text.split(' ').next()?.parse::<f64>().ok()? * 1000.0) as u64)
+    } else {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        Some(START.get_or_init(Instant::now).elapsed().as_millis() as u64)
+    }
+}
+
 /// What changed about the desktop behind the widget.
 pub enum Desktop {
     Dark(bool),
-    Wallpaper(egui::ColorImage),
+    /// Blurred, or None when the picture cannot be read.
+    Wallpaper(Option<egui::ColorImage>),
     /// The part of the screens not taken by bars and docks, in pixels:
     /// left, top, width, height.
     WorkArea([f32; 4]),
@@ -203,25 +216,33 @@ pub fn watch_desktop(wake: egui::Context) -> mpsc::Receiver<Desktop> {
     if cfg!(target_os = "linux") {
         std::thread::spawn(move || {
             let (mut dark, mut shown, mut area) = (None, None::<(String, Option<SystemTime>)>, None);
-            loop {
+            // GNOME keeps its settings in one file, so `gsettings` need only
+            // run when that changes (or, to be safe, once a minute).
+            let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+            let settings = store::xdg("XDG_CONFIG_HOME", ".config").map(|d| d.join("dconf/user"));
+            let (mut seen, mut wallpaper) = (None, None::<String>);
+            for round in (0..15u8).cycle() {
                 let send = |what| {
                     let _ = tx.send(what);
                     wake.request_repaint();
                 };
-                let now_dark = gsettings("org.gnome.desktop.interface", "color-scheme")
-                    .is_some_and(|s| s.contains("dark"));
-                if dark != Some(now_dark) {
-                    dark = Some(now_dark);
-                    send(Desktop::Dark(now_dark));
+                let stamp = settings.as_deref().and_then(modified);
+                if stamp.is_none() || stamp != seen || round == 0 {
+                    seen = stamp;
+                    let now_dark = gsettings("org.gnome.desktop.interface", "color-scheme")
+                        .is_some_and(|s| s.contains("dark"));
+                    if dark != Some(now_dark) {
+                        dark = Some(now_dark);
+                        send(Desktop::Dark(now_dark));
+                    }
+                    wallpaper = wallpaper_path(now_dark);
                 }
-                if let Some(path) = wallpaper_path(now_dark) {
-                    let changed = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-                    let now_shown = Some((path.clone(), changed));
+                if let Some(path) = &wallpaper {
+                    let now_shown = Some((path.clone(), modified(Path::new(path))));
                     if shown != now_shown {
                         shown = now_shown;
-                        if let Some(image) = blurred_wallpaper(&path) {
-                            send(Desktop::Wallpaper(image));
-                        }
+                        // Plain glass is better than the previous picture.
+                        send(Desktop::Wallpaper(blurred_wallpaper(path)));
                     }
                 }
                 let now_area = work_area();

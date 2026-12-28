@@ -49,7 +49,25 @@ pub fn on(fill: Color32) -> Color32 {
     if light > 0.3 { Color32::from_rgb(30, 26, 20) } else { Color32::WHITE }
 }
 
+/// The accent for a swatch. Grey is lighter or darker than the grey of a paused
+/// ring, so the two cannot be mistaken.
+pub fn accent(index: u8, dark: bool) -> Color32 {
+    let (name, color) = SWATCHES[usize::from(index) % SWATCHES.len()];
+    match (name, dark) {
+        ("Grey", true) => Color32::from_rgb(196, 200, 212),
+        ("Grey", false) => Color32::from_rgb(92, 96, 110),
+        _ => color,
+    }
+}
+
 impl Palette {
+    /// Red and green as small lettering, which needs more contrast than a fill.
+    pub fn red_text(&self) -> Color32 {
+        if self.dark { Color32::from_rgb(222, 146, 140) } else { Color32::from_rgb(158, 66, 62) }
+    }
+    pub fn green_text(&self) -> Color32 {
+        if self.dark { Color32::from_rgb(134, 192, 160) } else { Color32::from_rgb(50, 106, 76) }
+    }
     /// Short messages: the accent on dark glass, plain text on light.
     pub fn notice(&self) -> Color32 {
         if self.dark { self.accent } else { self.text() }

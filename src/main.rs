@@ -9,7 +9,7 @@ mod theme;
 mod tray;
 mod widget;
 
-use sumtimer::core::{format_countdown, time_and_name};
+use sumtimer::core::{Phase, format_countdown, time_and_name};
 use sumtimer::store::{self, Command};
 use std::fs::File;
 use std::process::{ExitCode, Stdio};
@@ -37,7 +37,13 @@ fn main() -> ExitCode {
         Some("list") => {
             let now = store::now_ms();
             for t in store::peek(&dir).timers {
-                println!("{}\t{}\t{}", t.id, format_countdown(t.remaining(now)), t.name);
+                let state = match t.phase {
+                    Phase::Ready => "ready",
+                    Phase::Running { deadline } if deadline > now => "running",
+                    Phase::Paused { .. } => "paused",
+                    _ => "ringing",
+                };
+                println!("{}\t{}\t{state}\t{}", t.id, format_countdown(t.remaining(now)), t.name);
             }
             return ExitCode::SUCCESS;
         }
@@ -66,6 +72,13 @@ fn main() -> ExitCode {
     };
     store::keep_private(&dir);
     let first = lock.try_lock().is_ok();
+    // With no screen to open on (over SSH, say) a new timer would sit unseen.
+    let no_screen = cfg!(target_os = "linux")
+        && ["DISPLAY", "WAYLAND_DISPLAY"].iter().all(|v| std::env::var_os(v).is_none_or(|d| d.is_empty()));
+    if first && no_screen && matches!(command, Command::Start { .. }) {
+        eprintln!("sumtimer: no screen to open the widget on, so no timer was started");
+        return ExitCode::FAILURE;
+    }
     let background = args.first().is_some_and(|a| a == "--background");
     if (!background && !first || matches!(command, Command::Start { .. }))
         && let Err(e) = store::send(&dir, &command)

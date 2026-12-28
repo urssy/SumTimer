@@ -4,12 +4,14 @@
 
 use crate::glass::{self, Backdrop};
 use crate::platform::{self, Alarm, Desktop};
-use crate::theme::{self, Palette, SWATCHES};
+use crate::theme::{self, Palette};
 use crate::tray::{self, Action};
 use eframe::egui;
 use egui::{Key, Rect, Sense, Stroke, TextureHandle, Ui, Vec2, ViewportCommand, pos2, vec2};
 use std::path::PathBuf;
 use std::sync::mpsc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use sumtimer::core::*;
 use sumtimer::store::{self, Command};
@@ -104,24 +106,34 @@ pub struct App {
     /// Until then the window is still settling, so its position is not saved.
     settle_until: u64,
     drawn_at: Instant,
-    /// The two clocks at the last frame, to notice the wall clock being set back.
-    clock: (Instant, u64),
+    /// Other scripts whose fonts are loaded.
+    scripts: u16,
+    /// Time since boot and wall clock at the last frame, to notice the latter
+    /// being set.
+    clock: Option<(u64, u64)>,
+    /// Something is counting, so the heartbeat thread must keep waking us.
+    busy: Arc<AtomicBool>,
     /// Alarms on the card, so a new one can hold the buttons again.
     pub ringing_count: usize,
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, dir: PathBuf, book: Book) -> Self {
-        glass::install_fonts(&cc.egui_ctx, &book.settings.font);
+        let scripts = book.timers.iter().fold(0, |found, t| found | glass::scripts(&t.name));
+        glass::install_fonts(&cc.egui_ctx, &book.settings.font, scripts);
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         // Wake the app even when its window is hidden: at once for a request from
         // outside, else once a second, so deadlines are noticed.
         let (ctx, inbox) = (cc.egui_ctx.clone(), dir.join("inbox"));
+        let busy = Arc::new(AtomicBool::new(true));
+        let counting = busy.clone();
         std::thread::spawn(move || {
             for beat in (1..=5u8).cycle() {
                 std::thread::sleep(Duration::from_millis(200));
-                let asked = std::fs::read_dir(&inbox).is_ok_and(|mut d| d.next().is_some());
-                if asked || beat == 5 {
+                let asked = std::fs::read_dir(&inbox).is_ok_and(|d| {
+                    d.flatten().any(|e| e.path().extension().is_some_and(|x| x == "cmd"))
+                });
+                if asked || beat == 5 && counting.load(Ordering::Relaxed) {
                     ctx.request_repaint();
                 }
             }
@@ -170,7 +182,9 @@ impl App {
             applied: None,
             settle_until: store::now_ms() + 700,
             drawn_at: Instant::now(),
-            clock: (Instant::now(), store::now_ms()),
+            scripts,
+            clock: None,
+            busy,
             ringing_count: 0,
         }
     }
@@ -373,9 +387,13 @@ impl App {
     /// Brings fonts, size, colours, sound and tray in line with the settings.
     fn apply_settings(&mut self, ctx: &egui::Context) {
         let s = self.book.settings.clone();
-        if self.font_applied != s.font {
-            glass::install_fonts(ctx, &s.font);
+        // Fonts for other scripts stay once loaded.
+        let names = self.book.timers.iter().map(|t| t.name.as_str()).chain([self.name.as_str()]);
+        let scripts = names.fold(self.scripts, |found, name| found | glass::scripts(name));
+        if self.font_applied != s.font || scripts != self.scripts {
+            glass::install_fonts(ctx, &s.font, scripts);
             self.font_applied = s.font.clone();
+            self.scripts = scripts;
         }
         let zoom = f32::from(s.scale) / 100.0;
         if (ctx.zoom_factor() - zoom).abs() > 0.001 {
@@ -393,7 +411,7 @@ impl App {
         };
         let look = Palette {
             dark,
-            accent: SWATCHES[usize::from(s.accent) % SWATCHES.len()].1,
+            accent: theme::accent(s.accent, dark),
             solid: 1.0 - f32::from(s.transparency) / 100.0,
         };
         theme::set(look);
@@ -498,17 +516,22 @@ impl eframe::App for App {
         }
         self.drawn_at = Instant::now();
         let now = store::now_ms();
-        let expected = self.clock.1 + self.clock.0.elapsed().as_millis() as u64;
-        if expected > now + 2000 {
-            self.book.clock_set_back(expected - now);
+        if let Some(boot) = platform::since_boot_ms() {
+            if let Some((then_boot, then)) = self.clock {
+                let moved = now as i64 - (then + boot.saturating_sub(then_boot)) as i64;
+                if moved.abs() > 2000 {
+                    self.book.clock_moved(moved);
+                }
+            }
+            self.clock = Some((boot, now));
         }
-        self.clock = (Instant::now(), now);
         self.outside_requests(ctx);
         while let Ok(change) = self.desktop.try_recv() {
             match change {
                 Desktop::Dark(dark) => self.system_dark = dark,
                 Desktop::Wallpaper(image) => {
-                    self.wallpaper = Some(ctx.load_texture("wallpaper", image, egui::TextureOptions::LINEAR));
+                    self.wallpaper =
+                        image.map(|image| ctx.load_texture("wallpaper", image, egui::TextureOptions::LINEAR));
                 }
                 Desktop::WorkArea(area) => self.work = Some(area),
             }
@@ -540,10 +563,14 @@ impl eframe::App for App {
         // The alarm card is drawn by `ui`, which is skipped for a hidden window.
         if self.book.ringing().next().is_some() {
             ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
-            // The covered widget drives the alarm card, so keep it brisk.
-            ctx.request_repaint_after(Duration::from_millis(33));
+            // The covered widget drives the alarm card: brisk while it appears,
+            // then slowly. A click or key redraws at once either way.
+            let fresh = self.ringing_since.is_none_or(|since| since.elapsed() < Duration::from_secs(2));
+            ctx.request_repaint_after(Duration::from_millis(if fresh { 33 } else { 250 }));
         }
         self.alarm.set(!self.book.muted && self.book.ringing().next().is_some());
+        let busy = self.book.any_running() || self.expanded || self.hints_due != 0;
+        self.busy.store(busy, Ordering::Relaxed);
         // Alt+F4 puts the widget away; only Quit ends it while timers run.
         if ctx.input(|i| i.viewport().close_requested()) && self.book.any_running() && !self.quitting {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -609,13 +636,18 @@ impl eframe::App for App {
             }
         }
 
+        // Over other apps the glass must stay solid enough to read.
+        if self.expanded || self.book.mini || self.book.pinned {
+            let look = theme::get();
+            theme::set(Palette { solid: look.solid.max(0.75), ..look });
+        }
         let margin = if self.minimised() { MINI_MARGIN } else { MARGIN };
         let radius = if self.minimised() { 16 } else { RADIUS };
         let usable = self.usable(screen, ppp).size();
         let card = ui.max_rect().shrink(margin);
         // Registered first, so buttons on top of it take their own clicks.
         let background = ui.interact(card, ui.scope_id().with("background"), Sense::click_and_drag());
-        if background.drag_started() && !self.minimised() {
+        if background.drag_started() && !self.minimised() && !self.expanded {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
         glass::shadow(ui.painter(), card, radius);

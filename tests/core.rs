@@ -275,7 +275,12 @@ fn start_reads_a_time_spread_over_words() {
     assert_eq!(split("1h 30m green tea"), Some((5_400_000, "green tea".into())));
     assert_eq!(split("10 minutes break"), Some((600_000, "break".into())));
     assert_eq!(split("5 10 reps"), Some((300_000, "10 reps".into())));
-    assert_eq!(split("5 s"), Some((300_000, "s".into())));
+    assert_eq!(split("90 s"), Some((90_000, "".into())));
+    assert_eq!(split("2 hr exam"), Some((7_200_000, "exam".into())));
+    assert_eq!(split("2 hours 5 mins"), Some((7_500_000, "".into())));
+    assert_eq!(split("1 hour 30 minutes call"), Some((5_400_000, "call".into())));
+    assert_eq!(split("5 100m sprint"), Some((300_000, "100m sprint".into())));
+    assert_eq!(parse_duration("5 30"), None);
     assert_eq!(split("tea"), None);
 }
 
@@ -286,8 +291,19 @@ fn a_clock_set_back_does_not_delay_the_alarm() {
     book.stopwatch.toggle(10_000_000);
     // One minute passes, then the clock goes back an hour.
     let now = 10_060_000 - 3_600_000;
-    book.clock_set_back(3_600_000);
+    book.clock_moved(-3_600_000);
     assert_eq!(book.timers[0].remaining(now), 540_000);
     assert_eq!(book.stopwatch.elapsed(now), 60_000);
     assert!(book.tick(now + 540_000));
+}
+
+#[test]
+fn a_clock_set_forward_does_not_ring_early() {
+    let mut book = Book::default();
+    book.add("tea", 600_000, 10_000_000);
+    book.stopwatch.toggle(10_000_000);
+    book.clock_moved(3_600_000);
+    let now = 10_060_000 + 3_600_000;
+    assert!(!book.tick(now));
+    assert_eq!((book.timers[0].remaining(now), book.stopwatch.elapsed(now)), (540_000, 60_000));
 }

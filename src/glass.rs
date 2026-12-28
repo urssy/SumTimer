@@ -54,10 +54,33 @@ fn system_face(family: &str, weight: fontdb::Weight) -> Option<egui::FontData> {
     Some(data)
 }
 
+/// Scripts Inter cannot draw, with the fonts systems commonly carry for them.
+const SCRIPTS: [(u32, u32, &[&str]); 11] = [
+    (0x0900, 0x097F, &["Noto Sans Devanagari", "Nirmala UI", "Lohit Devanagari"]),
+    (0x0980, 0x09FF, &["Noto Sans Bengali", "Nirmala UI"]),
+    (0x0A00, 0x0A7F, &["Noto Sans Gurmukhi", "Nirmala UI"]),
+    (0x0A80, 0x0AFF, &["Noto Sans Gujarati", "Nirmala UI"]),
+    (0x0B80, 0x0BFF, &["Noto Sans Tamil", "Nirmala UI"]),
+    (0x0C00, 0x0C7F, &["Noto Sans Telugu", "Nirmala UI"]),
+    (0x0C80, 0x0CFF, &["Noto Sans Kannada", "Nirmala UI"]),
+    (0x0D00, 0x0D7F, &["Noto Sans Malayalam", "Nirmala UI"]),
+    (0x0E00, 0x0E7F, &["Noto Sans Thai", "Leelawadee UI"]),
+    (0x3000, 0x9FFF, &["Noto Sans CJK SC", "Microsoft YaHei"]),
+    (0xAC00, 0xD7AF, &["Noto Sans CJK KR", "Malgun Gothic"]),
+];
+
+/// Which of those scripts `text` uses, one bit each.
+pub fn scripts(text: &str) -> u16 {
+    text.chars().fold(0, |found, c| {
+        let at = SCRIPTS.iter().position(|&(from, to, _)| (from..=to).contains(&u32::from(c)));
+        found | at.map_or(0, |i| 1 << i)
+    })
+}
+
 /// Inter is built in. A chosen system font goes in front of it, and Inter fills
 /// any missing letters. The toolkit's own fonts are left out, so emoji and
 /// other symbols are borrowed from a common system font.
-pub fn install_fonts(ctx: &egui::Context, family: &str) {
+pub fn install_fonts(ctx: &egui::Context, family: &str, wanted: u16) {
     let mut fonts = egui::FontDefinitions::empty();
     let medium = egui::FontData::from_static(include_bytes!("../assets/Inter-Medium.ttf"));
     let semibold = egui::FontData::from_static(include_bytes!("../assets/Inter-SemiBold.ttf"));
@@ -70,6 +93,17 @@ pub fn install_fonts(ctx: &egui::Context, family: &str) {
         fonts.font_data.insert("symbols".into(), data.into());
         regular.push("symbols".into());
         heavy.push("symbols".into());
+    }
+    for (i, (_, _, names)) in SCRIPTS.iter().enumerate() {
+        if wanted & (1 << i) == 0 {
+            continue;
+        }
+        if let Some(data) = names.iter().find_map(|name| system_face(name, fontdb::Weight::NORMAL)) {
+            let key = format!("script-{i}");
+            fonts.font_data.insert(key.clone(), data.into());
+            regular.push(key.clone());
+            heavy.push(key);
+        }
     }
     if family != DEFAULT_FONT {
         for (list, weight, key) in [

@@ -31,7 +31,12 @@ fn stepper(ui: &mut Ui, row: Rect, key: &str, value: &str, ends: (bool, bool)) -
     let button = |x: f32| Rect::from_center_size(pos2(x, row.center().y), Vec2::splat(26.0));
     // `ends` says the value is already as low, or as high, as it goes.
     let mut step = |at_end: bool, x: f32, icon: Icon, name: String| {
-        ui.add_enabled_ui(!at_end, |ui| glass::icon(ui, button(x), icon, &name, None).clicked()).inner
+        let area = button(x);
+        let mut own = ui.new_child(UiBuilder::new().max_rect(area));
+        if at_end {
+            own.disable();
+        }
+        glass::icon(&mut own, area, icon, &name, None).clicked()
     };
     let less = step(ends.0, row.right() - 101.0, Icon::Minus, format!("{key}-"));
     let more = step(ends.1, row.right() - 13.0, Icon::Plus, format!("{key}+"));
@@ -160,6 +165,9 @@ impl App {
                 // A child ui, so placing the field does not move the next row.
                 let mut field = ui.new_child(UiBuilder::new().max_rect(name));
                 let rename = field.add(egui::TextEdit::singleline(&mut t.name)
+                    // Tied to the timer, so focus does not move to another row
+                    // when one above it goes.
+                    .id(egui::Id::unique(("rename", t.id)))
                     .char_limit(MAX_NAME)
                     .frame(egui::Frame::NONE)
                     .text_color(look.muted())
@@ -168,7 +176,13 @@ impl App {
                     .font(FontId::proportional(12.0)));
                 glass::trace::add("field:rename", rename.rect.left_center() + vec2(30.0, 0.0));
                 let text = format_countdown(t.remaining(now));
-                ui.painter().text(row.min + vec2(46.0, 37.0), Align2::LEFT_CENTER, &text, bold(19.0), look.text());
+                // Hours make the time wider than the room beside the buttons.
+                let size = match text.len() {
+                    0..=5 => 19.0,
+                    6..=7 => 16.0,
+                    _ => 14.0,
+                };
+                ui.painter().text(row.min + vec2(46.0, 37.0), Align2::LEFT_CENTER, &text, bold(size), look.text());
                 glass::trace::add(&format!("digits:{text}"), dial);
 
                 // Buttons, from the right: delete, main action, repeat, extra.
@@ -265,8 +279,8 @@ impl App {
             for (i, lap) in laps.iter().enumerate().rev() {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
                 let color = match extremes {
-                    Some((fast, _)) if fast == i => GREEN,
-                    Some((_, slow)) if slow == i => RED,
+                    Some((fast, _)) if fast == i => look.green_text(),
+                    Some((_, slow)) if slow == i => look.red_text(),
                     _ => look.text(),
                 };
                 separator(ui, row);

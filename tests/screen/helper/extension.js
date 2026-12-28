@@ -750,6 +750,27 @@ export default class Driver extends Extension {
             check(all ? shownRings === n : shownRings < n && this.has('more'), `${n} timers, ${layout}: ${all ? 'all shown' : 'the rest counted'}`, shownRings);
         }
 
+        // --- nothing counting: the widget rests, yet still hears and rings ---
+        await this.quit();
+        this.seed({});
+        await this.start();
+        await this.away();
+        await sleep(3000);
+        const resting = await this.cpu(() => sleep(5000));
+        check(resting < 1.5, 'near nothing with no timers', `${resting}%`);
+        await this.output(this.launch(['start', '3s', 'later']));
+        check(await this.waitFor(() => this.at('Dismiss', 0, 'alarm'), 20000), 'a timer asked of a resting widget rings');
+        await this.click('Dismiss', 0, 'alarm');
+
+        // --- hidden ---
+        await this.custom('unseen', '6s');
+        await this.click('Quit');
+        await this.click('Hide');
+        check(await this.waitFor(() => !this.window, 4000), 'Hide takes the widget away');
+        check(await this.waitFor(() => this.win("Time's up") && this.at('Dismiss', 0, 'alarm'), 20000),
+            'a hidden widget still rings');
+        await this.click('Dismiss', 0, 'alarm');
+
         // --- a half-typed timer outlives an alarm ---
         await this.quit();
         this.seed({});

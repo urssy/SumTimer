@@ -39,7 +39,9 @@ the dock and adds keyboard shortcuts on GNOME; skip any of these with
 curl -fsSL https://raw.githubusercontent.com/urssy/SumTimer/main/packaging/install.sh | sh -s -- --no-shortcuts
 ```
 
-The program needs the usual desktop libraries: `libxkbcommon-x11`, `libxcursor`,
+The ready-made builds are for 64-bit PCs (x86_64) running Ubuntu 22.04 or newer,
+or another Linux with glibc 2.35 or newer; elsewhere, build from source. The
+program needs the usual desktop libraries: `libxkbcommon-x11`, `libxcursor`,
 `libxrandr`, `libxi` and `libGL`. A desktop system normally has them already.
 The taskbar icon shows on GNOME only with an AppIndicator extension, which
 Ubuntu has switched on by default.
@@ -69,7 +71,8 @@ Needs [Rust](https://rustup.rs) 1.95 or newer.
 curl -fsSL https://raw.githubusercontent.com/urssy/SumTimer/main/packaging/uninstall.sh | sh
 ```
 
-Your timers and settings are kept.
+If you installed the `.deb`, use `sudo apt remove sumtimer` instead. On Windows,
+delete the folder you unzipped. Your timers and settings are kept.
 
 ## Use
 

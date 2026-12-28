@@ -71,6 +71,9 @@ def main():
     # Code that is in the program but is not named by any crate's licence files.
     by_text.setdefault(kept("accesskit-chromium.txt"), []).append("Parts of AccessKit, derived from Chromium (BSD-3-Clause)")
     by_text.setdefault(kept("rust-MIT.txt"), []).append("The Rust standard library (MIT OR Apache-2.0)")
+    # Crates the standard library itself is built from, for crash reports.
+    for name in ["addr2line", "gimli", "object", "rustc-demangle"]:
+        by_text.setdefault(kept(f"std-{name}-MIT.txt"), []).append(f"{name}, inside the Rust standard library (MIT)")
     by_text.setdefault("This software is based in part on the work of the Independent JPEG Group.",
                        []).append("JPEG support")
     for text, users in sorted(by_text.items(), key=lambda item: sorted(set(item[1]))):
