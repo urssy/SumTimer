@@ -319,6 +319,16 @@ export default class Driver extends Extension {
         check(main.is_skip_taskbar(), 'not in the window list or Alt+Tab', main.window_type);
         check(main.is_on_all_workspaces(), 'on every workspace');
         check(!main.is_above(), 'sits on the desktop, not above windows');
+        const showDesktop = async () => {
+            const at = GLib.get_monotonic_time();
+            this.keyboard.notify_keyval(at, Clutter.KEY_Super_L, Clutter.KeyState.PRESSED);
+            await this.key(Clutter.KEY_d);
+            this.keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Super_L, Clutter.KeyState.RELEASED);
+            await sleep(1500);
+        };
+        await showDesktop();
+        check(main.showing_on_its_workspace(), 'stays when the desktop is shown', `${main.minimized} ${main.window_type}`);
+        await showDesktop();
         check(this.onScreen() && this.frame.x > 960, 'starts top right, on screen', `${this.frame.x},${this.frame.y}`);
         await this.away();
         check(!this.has('✖') && !this.has('minimise'), 'no buttons until pointed at', this.trace('main').map(c => c.label));
@@ -415,6 +425,9 @@ export default class Driver extends Extension {
         const n = this.chimes();
         await sleep(2500);
         check(this.chimes() > n, 'sound repeats', `${n} ${this.chimes()}`);
+        const ringingCpu = await this.cpu(() => sleep(3000));
+        check(ringingCpu < 8, 'light while ringing', `${ringingCpu}%`);
+        report.push(`  cpu: ringing ${ringingCpu}%`);
         await this.shot('alarm');
         await this.click('+5 min', 0, 'alarm');
         check(Math.abs(this.remaining(this.timer('oops')) - 300000) < 3000, 'snooze adds 5 minutes');
@@ -689,13 +702,30 @@ export default class Driver extends Extension {
         const small = this.frame.width;
         await this.click('size+');
         await sleep(900);
+        // The panel waits for the pointer to leave, so a second click still hits +.
+        const heldWidth = this.frame.width;
+        await this.press(Clutter.ButtonState.PRESSED);
+        await this.press(Clutter.ButtonState.RELEASED);
+        await sleep(900);
+        check(this.state.settings.scale === 150 && this.state.settings.accent === 1 && this.frame.width === heldWidth,
+            'size + twice without moving', JSON.stringify(this.state.settings));
+        await this.click('size-');
+        await this.away();
+        await sleep(900);
         check(this.state.settings.scale === 125 && this.frame.width > small * 1.2 && this.onScreen(), 'larger size',
             `${small} -> ${this.frame.width}`);
         await this.click('size+');
+        await this.away();
+        await sleep(600);
         await this.click('size+');
+        await this.away();
         await sleep(900);
         check(this.state.settings.scale === 175 && this.onScreen(), 'largest size still fits', `${this.frame.height}`);
-        for (let i = 0; i < 4; i++) await this.click('size-');
+        for (let i = 0; i < 4; i++) {
+            await this.click('size-');
+            await this.away();
+            await sleep(600);
+        }
         await sleep(900);
         check(this.state.settings.scale === 75 && this.frame.width < small, 'smallest size', this.state.settings.scale);
         await this.fold();

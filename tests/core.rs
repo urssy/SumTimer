@@ -280,6 +280,11 @@ fn start_reads_a_time_spread_over_words() {
     assert_eq!(split("2 hours 5 mins"), Some((7_500_000, "".into())));
     assert_eq!(split("1 hour 30 minutes call"), Some((5_400_000, "call".into())));
     assert_eq!(split("5 100m sprint"), Some((300_000, "100m sprint".into())));
+    assert_eq!(split("1h 30"), Some((5_400_000, "".into())));
+    assert_eq!(split("1 hour 30"), Some((5_400_000, "".into())));
+    assert_eq!(split("5 min 30"), Some((330_000, "".into())));
+    assert_eq!(split("1h 30 pushups"), Some((3_600_000, "30 pushups".into())));
+    assert_eq!(split("5s 30"), Some((5_000, "30".into())));
     assert_eq!(parse_duration("5 30"), None);
     assert_eq!(split("tea"), None);
 }

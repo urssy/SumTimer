@@ -56,6 +56,12 @@ else
 fi
 
 mkdir -p "$BIN_DIR"
+case "$BIN" in
+  *[\"\`\$\\%]* | *[[:cntrl:]]*)
+    echo "Cannot install: path contains characters a desktop entry cannot hold: $BIN" >&2
+    exit 1
+    ;;
+esac
 install -m 755 "$WORK/sumtimer" "$BIN"
 
 ENTRY="$DATA/applications/sumtimer.desktop"

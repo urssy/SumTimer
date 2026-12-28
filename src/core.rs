@@ -76,7 +76,7 @@ impl Timer {
     /// Adds time to a running or paused timer; from ringing this is a snooze.
     pub fn add(&mut self, ms: u64, now: u64) {
         match self.phase {
-            Phase::Ready => self.duration = (self.duration + ms).min(MAX_MS),
+            Phase::Ready => self.duration = self.duration.saturating_add(ms).min(MAX_MS),
             Phase::Running { .. } => {
                 let left = self.remaining(now).saturating_add(ms).min(MAX_MS);
                 self.span = self.span.saturating_add(ms).clamp(left, MAX_MS);
@@ -417,6 +417,13 @@ pub fn time_and_name(words: &[String]) -> Option<(u64, String)> {
         let longer = format!("{time} {piece}");
         let Some(total) = parse_duration(&longer) else { break };
         (time, ms, used) = (longer, total, used + len);
+    }
+    // A trailing bare number is the next unit down ("1h 30"), unless a name follows it.
+    if !number(&time) && words[used..].len() == 1 && number(&words[used])
+        && let Some(total) = parse_duration(&format!("{time} {}", words[used]))
+    {
+        ms = total;
+        used += 1;
     }
     Some((ms, words[used..].join(" ")))
 }

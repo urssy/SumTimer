@@ -106,6 +106,9 @@ pub struct App {
     /// Until then the window is still settling, so its position is not saved.
     settle_until: u64,
     drawn_at: Instant,
+    /// The pointer is still on the size buttons just used, now and last frame.
+    pub hold_zoom: bool,
+    pub hold_zoom_was: bool,
     /// Other scripts whose fonts are loaded.
     scripts: u16,
     /// Time since boot and wall clock at the last frame, to notice the latter
@@ -182,6 +185,8 @@ impl App {
             applied: None,
             settle_until: store::now_ms() + 700,
             drawn_at: Instant::now(),
+            hold_zoom: false,
+            hold_zoom_was: false,
             scripts,
             clock: None,
             busy,
@@ -396,7 +401,7 @@ impl App {
             self.scripts = scripts;
         }
         let zoom = f32::from(s.scale) / 100.0;
-        if (ctx.zoom_factor() - zoom).abs() > 0.001 {
+        if !self.hold_zoom && (ctx.zoom_factor() - zoom).abs() > 0.001 {
             ctx.set_zoom_factor(zoom);
         }
         let system_dark = if cfg!(target_os = "linux") {
@@ -562,7 +567,9 @@ impl eframe::App for App {
         }
         // The alarm card is drawn by `ui`, which is skipped for a hidden window.
         if self.book.ringing().next().is_some() {
-            ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
+            if self.ringing_since.is_none() {
+                ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
+            }
             // The covered widget drives the alarm card: brisk while it appears,
             // then slowly. A click or key redraws at once either way.
             let fresh = self.ringing_since.is_none_or(|since| since.elapsed() < Duration::from_secs(2));
@@ -594,6 +601,7 @@ impl eframe::App for App {
                 })
                 .collect();
         }
+        self.hold_zoom_was = std::mem::take(&mut self.hold_zoom);
         self.keys(&ctx);
         glass::trace::add(if crate::theme::get().dark { "theme:dark" } else { "theme:light" }, egui::Pos2::ZERO);
 
@@ -617,7 +625,7 @@ impl eframe::App for App {
             self.had_focus = false;
             self.expanded_since = store::now_ms();
         }
-        if self.expanded && !self.had_focus && store::now_ms() - self.expanded_since > UNFOCUSED_PANEL_MS {
+        if self.expanded && !self.had_focus && store::now_ms().saturating_sub(self.expanded_since) > UNFOCUSED_PANEL_MS {
             self.expanded = false;
         }
         if !self.expanded {
@@ -701,8 +709,10 @@ impl App {
             .book
             .timers
             .iter()
-            .filter(|t| matches!(t.phase, Phase::Running { .. }))
-            .map(|t| t.remaining(now) % 1000 + 5)
+            .filter_map(|t| match t.phase {
+                Phase::Running { deadline } => Some(deadline.saturating_sub(now) % 1000 + 5),
+                _ => None,
+            })
             .min();
         if let Some(ms) = next {
             ctx.request_repaint_after(Duration::from_millis(ms));

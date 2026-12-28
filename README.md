@@ -88,8 +88,8 @@ delete the folder you unzipped. Your timers and settings are kept.
 | Settings | Panel, then **Settings** |
 
 With the widget focused: `1` `2` `3` quick timers, `N` new named timer,
-`H` minimise, `M` mute, `T` timers, `W` stopwatch, `S` `L` `R` start, lap and
-reset, `Ctrl` `+`/`-` size, `Esc` close the panel.
+`H` minimise, `M` mute, `T` timers, `W` stopwatch, `S` `L` `R` (or `Space`)
+start, lap and reset, `Ctrl` `+`/`-` size, `Esc` close the panel.
 
 GNOME shortcuts added by the installer: `Super+Alt+T` new timer,
 `Super+Alt+1` `2` `3` for 10 minutes, 30 minutes and 1 hour.

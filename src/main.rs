@@ -62,7 +62,13 @@ fn main() -> ExitCode {
     };
 
     // One window per user: later runs hand their request to the first.
-    let lock = std::fs::create_dir_all(&dir).and_then(|()| File::create(dir.join("lock")));
+    let mut create = std::fs::DirBuilder::new();
+    create.recursive(true);
+    #[cfg(unix)]
+    if std::env::var_os("SUMTIMER_DIR").is_none() {
+        std::os::unix::fs::DirBuilderExt::mode(&mut create, 0o700);
+    }
+    let lock = create.create(&dir).and_then(|()| File::create(dir.join("lock")));
     let lock = match lock {
         Ok(lock) => lock,
         Err(e) => {

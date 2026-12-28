@@ -51,6 +51,8 @@ fn system_face(family: &str, weight: fontdb::Weight) -> Option<egui::FontData> {
     skrifa::FontRef::from_index(&bytes, index).ok()?;
     let mut data = egui::FontData::from_owned(bytes);
     data.index = index;
+    // A variable font holds every weight in one file; static ones ignore this.
+    data.tweak.coords.push(b"wght", f32::from(weight.0));
     Some(data)
 }
 
@@ -404,13 +406,24 @@ pub fn icon(ui: &mut Ui, rect: Rect, icon: Icon, name: &str, color: Option<Color
     response
 }
 
+/// Width of the equal cells `digits` puts its characters in.
+fn digit_cell(painter: &Painter, font: &FontId) -> f32 {
+    let measure = |c: char| painter.layout_no_wrap(c.to_string(), font.clone(), Color32::WHITE).size().x;
+    // Slightly tighter than the widest digit, so the time reads as one number.
+    ('0'..='9').map(measure).fold(0.0, f32::max) * 0.93
+}
+
+/// How wide `digits` draws `text`.
+pub fn digits_width(painter: &Painter, text: &str, size: f32) -> f32 {
+    let cell = digit_cell(painter, &bold(size));
+    text.chars().map(|c| if c.is_ascii_digit() { cell } else { cell * 0.44 }).sum()
+}
+
 /// Digits in equal cells, so a running time does not jitter.
 pub fn digits(painter: &Painter, center: Pos2, text: &str, size: f32, color: Color32) {
     trace::add(&format!("digits:{text}"), center);
     let font = bold(size);
-    let measure = |c: char| painter.layout_no_wrap(c.to_string(), font.clone(), color).size().x;
-    // Slightly tighter than the widest digit, so the time reads as one number.
-    let cell = ('0'..='9').map(measure).fold(0.0, f32::max) * 0.93;
+    let cell = digit_cell(painter, &font);
     let width = |c: char| if c.is_ascii_digit() { cell } else { cell * 0.44 };
     let mut x = center.x - text.chars().map(width).sum::<f32>() / 2.0;
     for c in text.chars() {

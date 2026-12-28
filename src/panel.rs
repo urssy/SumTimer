@@ -75,6 +75,7 @@ impl App {
             }
             if self.settings_open {
                 let shown = egui::ScrollArea::vertical()
+                    .id_salt("settings")
                     .max_height(list_room)
                     .min_scrolled_height(0.0)
                     .auto_shrink([false, true])
@@ -146,6 +147,7 @@ impl App {
         let mut remove = None;
         let mut dismiss = None;
         let shown = egui::ScrollArea::vertical()
+            .id_salt("timers")
             .max_height(max_list)
             .min_scrolled_height(0.0)
             .auto_shrink([false, true])
@@ -269,6 +271,7 @@ impl App {
         }
         let extremes = sw.extremes();
         let shown = egui::ScrollArea::vertical()
+            .id_salt("laps")
             .max_height(max_list)
             .min_scrolled_height(0.0)
             .auto_shrink([false, true])
@@ -331,6 +334,12 @@ impl App {
         let steps = stepper(ui, row, "size", &format!("{scale}%"), (scale <= 75, scale >= 175));
         if steps != 0 {
             self.change_scale(steps);
+        }
+        // Resizing now would slide the buttons out from under the pointer, and
+        // the next click would land on something else.
+        let pointing = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| row.contains(p));
+        if pointing && (steps != 0 || self.hold_zoom_was) {
+            self.hold_zoom = true;
         }
 
         let row = line(ui, "Layout");
