@@ -1,0 +1,104 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod alarm;
+mod app;
+mod glass;
+mod panel;
+mod platform;
+mod theme;
+mod tray;
+mod widget;
+
+use sumtimer::core::{format_countdown, time_and_name};
+use sumtimer::store::{self, Command};
+use std::fs::File;
+use std::process::{ExitCode, Stdio};
+
+const HELP: &str = "SumTimer: stopwatch and named timers
+
+  sumtimer                        open the widget
+  sumtimer start <time> [name]    start a timer (25, 90s, 1h30m, 5:00)
+  sumtimer list                   show timers";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let dir = store::data_dir();
+    let command = match args.first().map(String::as_str) {
+        None => Command::Show,
+        Some("start") => match time_and_name(&args[1..]) {
+            Some((ms, name)) => Command::Start { name, ms },
+            None => {
+                eprintln!("start needs a time such as 25, 90s, 1h30m or 5:00");
+                return ExitCode::from(2);
+            }
+        },
+        // How `start` opens the widget behind itself.
+        Some("--background") => Command::Show,
+        Some("list") => {
+            let now = store::now_ms();
+            for t in store::peek(&dir).timers {
+                println!("{}\t{}\t{}", t.id, format_countdown(t.remaining(now)), t.name);
+            }
+            return ExitCode::SUCCESS;
+        }
+        Some("--version" | "-V") => {
+            println!("sumtimer {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Some("--help" | "-h" | "help") => {
+            println!("{HELP}");
+            return ExitCode::SUCCESS;
+        }
+        Some(other) => {
+            eprintln!("unknown command: {other}\n\n{HELP}");
+            return ExitCode::from(2);
+        }
+    };
+
+    // One window per user: later runs hand their request to the first.
+    let lock = std::fs::create_dir_all(&dir).and_then(|()| File::create(dir.join("lock")));
+    let lock = match lock {
+        Ok(lock) => lock,
+        Err(e) => {
+            eprintln!("sumtimer: cannot use {}: {e}", dir.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    store::keep_private(&dir);
+    let first = lock.try_lock().is_ok();
+    let background = args.first().is_some_and(|a| a == "--background");
+    if (!background && !first || matches!(command, Command::Start { .. }))
+        && let Err(e) = store::send(&dir, &command)
+    {
+        eprintln!("sumtimer: {e}");
+        return ExitCode::FAILURE;
+    }
+    if !first {
+        return ExitCode::SUCCESS;
+    }
+    // `start` with no widget open leaves it running and gives the terminal back.
+    if matches!(command, Command::Start { .. }) {
+        drop(lock);
+        if let Err(e) = open_in_background() {
+            eprintln!("sumtimer: could not open the widget: {e}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
+    match app::run(dir) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("sumtimer: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn open_in_background() -> std::io::Result<()> {
+    let mut widget = std::process::Command::new(std::env::current_exe()?);
+    widget.arg("--background").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // Its own group, so Ctrl+C in this terminal does not reach it.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut widget, 0);
+    widget.spawn().map(drop)
+}

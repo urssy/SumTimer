@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SumTimer
+Comment=Desktop timer widget with named timers and a stopwatch
+Exec=sumtimer
+Icon=sumtimer
+Categories=Utility;Clock;
+StartupWMClass=sumtimer

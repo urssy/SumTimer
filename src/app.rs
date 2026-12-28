@@ -1,0 +1,683 @@
+//! The window: its state, what it reacts to, and where it sits on screen. It
+//! has three shapes: the widget, the panel it unfolds into, and the small strip
+//! of times it minimises to. The alarm card is a second window.
+
+use crate::glass::{self, Backdrop};
+use crate::platform::{self, Alarm, Desktop};
+use crate::theme::{self, Palette, SWATCHES};
+use crate::tray::{self, Action};
+use eframe::egui;
+use egui::{Key, Rect, Sense, Stroke, TextureHandle, Ui, Vec2, ViewportCommand, pos2, vec2};
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+use sumtimer::core::*;
+use sumtimer::store::{self, Command};
+
+/// Room around the card for its shadow.
+pub const MARGIN: f32 = 16.0;
+pub const MINI_MARGIN: f32 = 10.0;
+pub const PANEL_W: f32 = 360.0;
+const RADIUS: u8 = 24;
+/// How long a panel opened from outside waits for focus before folding.
+const UNFOCUSED_PANEL_MS: u64 = 20_000;
+/// The shortest gap between frames. Every mouse movement asks for a redraw and
+/// vsync is off on Linux, so without this a moving mouse draws flat out.
+const FRAME: Duration = Duration::from_millis(16);
+
+/// The monitor holding `p`; without a list, a grid of equal ones.
+pub fn screen_at(screens: &[Rect], p: egui::Pos2, size: Vec2) -> Rect {
+    screens.iter().copied().find(|r| r.contains(p)).unwrap_or_else(|| {
+        let origin = pos2((p.x / size.x).floor() * size.x, (p.y / size.y).floor() * size.y);
+        Rect::from_min_size(origin, size)
+    })
+}
+
+pub fn run(dir: PathBuf) -> eframe::Result {
+    let book = store::load(&dir);
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("SumTimer")
+        .with_app_id("sumtimer")
+        .with_inner_size(vec2(236.0, 236.0))
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_resizable(false)
+        // Keeps it out of the dock, Alt+Tab and the overview on X11.
+        .with_window_type(egui::X11WindowType::Utility)
+        .with_taskbar(false);
+    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    platform::configure(&mut options);
+    eframe::run_native("sumtimer", options, Box::new(|cc| Ok(Box::new(App::new(cc, dir, book)))))
+}
+
+pub struct App {
+    pub dir: PathBuf,
+    pub book: Book,
+    saved: Book,
+    pub alarm: Alarm,
+    pub wallpaper: Option<TextureHandle>,
+    desktop: mpsc::Receiver<Desktop>,
+    system_dark: bool,
+    /// Screen area free of bars and docks, in pixels.
+    work: Option<[f32; 4]>,
+    /// Every monitor, in points.
+    pub screens: Vec<Rect>,
+    primary: usize,
+    pub monitor: Vec2,
+    native_glass: bool,
+    tray: Option<tray::Tray>,
+    tray_failed: bool,
+    tray_send: mpsc::Sender<Action>,
+    tray_actions: mpsc::Receiver<Action>,
+    font_applied: String,
+    look_applied: Option<Palette>,
+    pub name: String,
+    pub duration: String,
+    pub bad_duration: bool,
+    pub focus_name: bool,
+    /// The panel shows the settings page.
+    pub settings_open: bool,
+    pub fonts_open: bool,
+    pub font_filter: String,
+    pub confirm_quit: bool,
+    pub quitting: bool,
+    /// When the alarm card last changed. Not the wall clock: setting that back
+    /// must not freeze the buttons.
+    pub ringing_since: Option<Instant>,
+    /// Measured height of the alarm card.
+    pub alarm_height: f32,
+    /// Heights in the open panel: around the scrolling part, and of it.
+    pub panel_chrome: f32,
+    pub list_used: f32,
+    /// Window id, for the widget hints.
+    xid: Option<u32>,
+    hints_due: u64,
+    /// The panel is open instead of the widget.
+    pub expanded: bool,
+    expanded_since: u64,
+    had_focus: bool,
+    pub hidden: bool,
+    top_applied: Option<bool>,
+    pub login: Option<bool>,
+    /// Size, position and pixel scale last asked of the window system.
+    applied: Option<(Vec2, egui::Pos2, f32)>,
+    /// Until then the window is still settling, so its position is not saved.
+    settle_until: u64,
+    drawn_at: Instant,
+    /// The two clocks at the last frame, to notice the wall clock being set back.
+    clock: (Instant, u64),
+    /// Alarms on the card, so a new one can hold the buttons again.
+    pub ringing_count: usize,
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>, dir: PathBuf, book: Book) -> Self {
+        glass::install_fonts(&cc.egui_ctx, &book.settings.font);
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        // Wake the app even when its window is hidden: at once for a request from
+        // outside, else once a second, so deadlines are noticed.
+        let (ctx, inbox) = (cc.egui_ctx.clone(), dir.join("inbox"));
+        std::thread::spawn(move || {
+            for beat in (1..=5u8).cycle() {
+                std::thread::sleep(Duration::from_millis(200));
+                let asked = std::fs::read_dir(&inbox).is_ok_and(|mut d| d.next().is_some());
+                if asked || beat == 5 {
+                    ctx.request_repaint();
+                }
+            }
+        });
+        let (tray_send, tray_actions) = mpsc::channel();
+        App {
+            alarm: Alarm::new(&dir, book.settings.sound, book.settings.volume),
+            native_glass: platform::apply_native_glass(cc),
+            desktop: platform::watch_desktop(cc.egui_ctx.clone()),
+            saved: book.clone(),
+            font_applied: book.settings.font.clone(),
+            book,
+            dir,
+            wallpaper: None,
+            system_dark: true,
+            work: None,
+            primary: 0,
+            screens: Vec::new(),
+            monitor: vec2(1920.0, 1080.0),
+            tray: None,
+            tray_failed: false,
+            tray_send,
+            tray_actions,
+            look_applied: None,
+            name: String::new(),
+            duration: String::new(),
+            bad_duration: false,
+            focus_name: false,
+            settings_open: false,
+            fonts_open: false,
+            font_filter: String::new(),
+            confirm_quit: false,
+            quitting: false,
+            ringing_since: None,
+            alarm_height: 200.0,
+            panel_chrome: 240.0,
+            list_used: 0.0,
+            xid: platform::x11_window(cc),
+            hints_due: store::now_ms() + 500,
+            expanded: false,
+            expanded_since: 0,
+            had_focus: false,
+            hidden: false,
+            top_applied: None,
+            login: platform::starts_at_login(),
+            applied: None,
+            settle_until: store::now_ms() + 700,
+            drawn_at: Instant::now(),
+            clock: (Instant::now(), store::now_ms()),
+            ringing_count: 0,
+        }
+    }
+
+    /// The part of `screen` not covered by bars or docks.
+    pub fn usable(&self, screen: Rect, pixels_per_point: f32) -> Rect {
+        let Some([x, y, w, h]) = self.work else {
+            // Windows reports no work area here: keep clear of the taskbar.
+            let bar = if cfg!(target_os = "linux") { 0.0 } else { 48.0 };
+            return Rect::from_min_max(screen.min, screen.max - vec2(0.0, bar));
+        };
+        let area = Rect::from_min_size(pos2(x, y) / pixels_per_point, vec2(w, h) / pixels_per_point);
+        let both = screen.intersect(area);
+        if both.is_positive() { both } else { screen }
+    }
+
+    pub fn minimised(&self) -> bool {
+        self.book.mini && !self.expanded
+    }
+
+    pub fn open_panel(&mut self, ctx: &egui::Context) {
+        self.expanded = true;
+        self.expanded_since = store::now_ms();
+        self.had_focus = false;
+        if self.hidden {
+            self.unhide(ctx);
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+
+    /// The panel with the name box ready for a new timer.
+    pub fn open_new(&mut self, ctx: &egui::Context) {
+        self.settings_open = false;
+        self.book.stopwatch_tab = false;
+        self.focus_name = true;
+        self.open_panel(ctx);
+    }
+
+    pub fn minimise(&mut self, on: bool) {
+        self.book.mini = on;
+        self.expanded = false;
+    }
+
+    fn unhide(&mut self, ctx: &egui::Context) {
+        self.hidden = false;
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        // The window manager places a re-shown window itself: put it back.
+        self.applied = None;
+        self.hints_due = store::now_ms() + 300;
+    }
+
+    pub fn hide(&mut self, ctx: &egui::Context) {
+        self.expanded = false;
+        self.hidden = true;
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+    }
+
+    /// Quits, asking first while timers would be silenced by it.
+    pub fn ask_quit(&mut self, ctx: &egui::Context) {
+        if self.book.any_running() {
+            self.open_panel(ctx);
+            self.confirm_quit = true;
+        } else {
+            self.quitting = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
+    pub fn start_timer(&mut self, ms: u64) {
+        if self.book.add(&self.name, ms, store::now_ms()).is_some() {
+            self.name.clear();
+            self.duration.clear();
+            self.bad_duration = false;
+            self.book.stopwatch_tab = false;
+        }
+    }
+
+    pub fn add_from_fields(&mut self) {
+        match parse_duration(&self.duration) {
+            Some(ms) => self.start_timer(ms),
+            None => self.bad_duration = true,
+        }
+    }
+
+    fn save_if_changed(&mut self) {
+        if self.book != self.saved {
+            match store::save(&self.dir, &self.book) {
+                Ok(()) => self.saved = self.book.clone(),
+                Err(e) => eprintln!("sumtimer: could not save: {e}"),
+            }
+        }
+    }
+
+    pub fn change_scale(&mut self, steps: i16) {
+        let s = &mut self.book.settings;
+        s.scale = s.scale.saturating_add_signed(steps * 25);
+        s.clamp();
+    }
+
+    fn keys(&mut self, ctx: &egui::Context) {
+        // A held key must act once: auto-repeat would stack up timers.
+        let pressed = |key, command: bool| {
+            ctx.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, modifiers, .. }
+                        if *k == key && modifiers.command == command && !modifiers.alt)
+                })
+            })
+        };
+        if pressed(Key::Plus, true) || pressed(Key::Equals, true) {
+            self.change_scale(1);
+        }
+        if pressed(Key::Minus, true) {
+            self.change_scale(-1);
+        }
+        if ctx.text_edit_focused() {
+            return;
+        }
+        let pressed = |key| pressed(key, false);
+        if pressed(Key::Escape) {
+            self.expanded = false;
+        }
+        let now = store::now_ms();
+        for (key, (_, ms)) in [Key::Num1, Key::Num2, Key::Num3].into_iter().zip(PRESETS) {
+            if pressed(key) {
+                self.start_timer(ms);
+            }
+        }
+        if pressed(Key::T) {
+            (self.book.stopwatch_tab, self.settings_open) = (false, false);
+        }
+        if pressed(Key::W) {
+            (self.book.stopwatch_tab, self.settings_open) = (true, false);
+        }
+        if pressed(Key::M) {
+            self.book.muted = !self.book.muted;
+        }
+        if pressed(Key::H) {
+            let mini = self.book.mini;
+            self.minimise(!mini);
+        }
+        if pressed(Key::N) {
+            self.open_new(ctx);
+        }
+        if self.book.stopwatch_tab && !self.settings_open {
+            let sw = &mut self.book.stopwatch;
+            // Space on a focused button already presses that button.
+            let free = ctx.memory(|m| m.focused().is_none());
+            if pressed(Key::S) || (free && pressed(Key::Space)) {
+                sw.toggle(now);
+            }
+            if (pressed(Key::L) && sw.running()) || (pressed(Key::R) && !sw.running()) {
+                sw.lap_or_reset(now);
+            }
+        }
+    }
+
+    fn outside_requests(&mut self, ctx: &egui::Context) {
+        let now = store::now_ms();
+        for command in store::receive(&self.dir) {
+            match command {
+                Command::Start { name, ms } => {
+                    self.book.add(&name, ms, now);
+                    self.book.stopwatch_tab = false;
+                    // Whoever just asked for a timer wants to see it.
+                    if self.hidden {
+                        self.unhide(ctx);
+                    }
+                }
+                // Brought up on purpose (app icon or shortcut).
+                Command::Show => self.open_new(ctx),
+            }
+        }
+        while let Ok(action) = self.tray_actions.try_recv() {
+            match action {
+                Action::New => self.open_new(ctx),
+                Action::Start(ms) => {
+                    self.book.add("", ms, now);
+                    self.book.stopwatch_tab = false;
+                    if self.hidden {
+                        self.unhide(ctx);
+                    }
+                }
+                // A hidden widget comes back as it was.
+                Action::Minimise if self.hidden => self.unhide(ctx),
+                Action::Minimise => {
+                    let mini = self.book.mini;
+                    self.minimise(!mini);
+                }
+                Action::Settings => {
+                    self.settings_open = true;
+                    self.open_panel(ctx);
+                }
+                Action::Quit => self.ask_quit(ctx),
+            }
+        }
+    }
+
+    /// Brings fonts, size, colours, sound and tray in line with the settings.
+    fn apply_settings(&mut self, ctx: &egui::Context) {
+        let s = self.book.settings.clone();
+        if self.font_applied != s.font {
+            glass::install_fonts(ctx, &s.font);
+            self.font_applied = s.font.clone();
+        }
+        let zoom = f32::from(s.scale) / 100.0;
+        if (ctx.zoom_factor() - zoom).abs() > 0.001 {
+            ctx.set_zoom_factor(zoom);
+        }
+        let system_dark = if cfg!(target_os = "linux") {
+            self.system_dark
+        } else {
+            ctx.input(|i| i.raw.system_theme) != Some(egui::Theme::Light)
+        };
+        let dark = match s.theme {
+            ThemeChoice::Auto => system_dark,
+            ThemeChoice::Dark => true,
+            ThemeChoice::Light => false,
+        };
+        let look = Palette {
+            dark,
+            accent: SWATCHES[usize::from(s.accent) % SWATCHES.len()].1,
+            solid: 1.0 - f32::from(s.transparency) / 100.0,
+        };
+        theme::set(look);
+        if self.look_applied != Some(look) {
+            self.look_applied = Some(look);
+            let theme = if dark { egui::Theme::Dark } else { egui::Theme::Light };
+            ctx.set_theme(theme);
+            ctx.all_styles_mut(|style| {
+                style.visuals.override_text_color = Some(look.text());
+                style.visuals.text_edit_bg_color = Some(look.fill(18));
+                style.visuals.selection.stroke = Stroke::new(1.0, look.accent);
+                style.visuals.selection.bg_fill = look.accent.gamma_multiply(0.4);
+                style.spacing.item_spacing = vec2(8.0, 8.0);
+            });
+        }
+        self.alarm.configure(s.sound, s.volume);
+        if !s.tray {
+            self.tray = None;
+            self.tray_failed = false;
+        } else if self.tray.is_none() && !self.tray_failed {
+            self.tray = tray::show(self.tray_send.clone(), ctx.clone());
+            // No tray on this desktop: do not retry on every frame.
+            self.tray_failed = self.tray.is_none();
+        }
+    }
+
+    /// Sizes and positions the window. The widget keeps its nearest screen
+    /// corner fixed, so it grows inwards; the minimised strip hugs the bottom
+    /// right.
+    fn place(&mut self, ctx: &egui::Context, size: Vec2, outer: Option<Rect>) {
+        if self.screens.is_empty() {
+            return;
+        }
+        let ppp = ctx.pixels_per_point();
+        let monitor = self.monitor;
+        let screen_of = |p: egui::Pos2| screen_at(&self.screens, p, monitor);
+        if self.book.anchor.is_none() {
+            // A new widget goes to the top right of the primary monitor.
+            let area = self.usable(self.screens[self.primary], ppp);
+            let (x, y) = ((area.right() - 4.0) * ppp, (area.top() + 8.0) * ppp);
+            self.book.anchor = Some(Anchor { x, y, right: true, bottom: false });
+        }
+        let Some(anchor) = self.book.anchor else { return };
+        let point = pos2(anchor.x, anchor.y) / ppp;
+        // Nudged inwards, so an anchor on a screen edge picks the right monitor.
+        let inward = vec2(if anchor.right { -2.0 } else { 2.0 }, if anchor.bottom { -2.0 } else { 2.0 });
+        // A monitor that has since been unplugged leaves the anchor nowhere.
+        let near = point + inward;
+        let screen = if self.screens.iter().any(|s| s.contains(near)) { screen_of(near) } else { self.screens[self.primary] };
+        let area = self.usable(screen, ppp);
+        let to = if self.minimised() {
+            area.max - size
+        } else {
+            let to = point - vec2(if anchor.right { size.x } else { 0.0 }, if anchor.bottom { size.y } else { 0.0 });
+            pos2(
+                to.x.clamp(area.left(), (area.right() - size.x).max(area.left())),
+                to.y.clamp(area.top(), (area.bottom() - size.y).max(area.top())),
+            )
+        };
+        let changed = self.applied.is_none_or(|(s, t, p)| {
+            (s - size).length() > 0.5 || (t - to).length() > 0.5 || (p - ppp).abs() > 0.001
+        });
+        if changed {
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(to));
+            self.applied = Some((size, to, ppp));
+            self.settle_until = store::now_ms() + 700;
+            return;
+        }
+        // At rest: remember where the user dragged the widget.
+        let Some(outer) = outer else { return };
+        let dragged = !self.expanded
+            && !self.book.mini
+            && (outer.min - to).length() > 1.5
+            && (outer.size() - size).length() < 2.0
+            && store::now_ms() > self.settle_until
+            && !ctx.input(|i| i.pointer.any_down());
+        if dragged {
+            let screen = screen_of(outer.center());
+            let right = outer.center().x > screen.center().x;
+            let bottom = outer.center().y > screen.center().y;
+            self.book.anchor = Some(Anchor {
+                x: ppp * if right { outer.right() } else { outer.left() },
+                y: ppp * if bottom { outer.bottom() } else { outer.top() },
+                right,
+                bottom,
+            });
+            self.applied = Some((size, outer.min, ppp));
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
+    /// Runs even while the window is hidden or minimised.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if let Some(wait) = FRAME.checked_sub(self.drawn_at.elapsed()) {
+            std::thread::sleep(wait);
+        }
+        self.drawn_at = Instant::now();
+        let now = store::now_ms();
+        let expected = self.clock.1 + self.clock.0.elapsed().as_millis() as u64;
+        if expected > now + 2000 {
+            self.book.clock_set_back(expected - now);
+        }
+        self.clock = (Instant::now(), now);
+        self.outside_requests(ctx);
+        while let Ok(change) = self.desktop.try_recv() {
+            match change {
+                Desktop::Dark(dark) => self.system_dark = dark,
+                Desktop::Wallpaper(image) => {
+                    self.wallpaper = Some(ctx.load_texture("wallpaper", image, egui::TextureOptions::LINEAR));
+                }
+                Desktop::WorkArea(area) => self.work = Some(area),
+            }
+        }
+        self.apply_settings(ctx);
+        if self.book.tick(now) {
+            // The alarm card needs its parent window on screen to work fully.
+            if self.hidden {
+                self.unhide(ctx);
+            }
+            if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            }
+        }
+        // Window managers ignore these until the window is mapped.
+        if self.hints_due != 0 && now >= self.hints_due {
+            self.hints_due = 0;
+            self.top_applied = None;
+            platform::make_widget(self.xid);
+        }
+        // The widget lives on the desktop. The panel floats while in use, and
+        // the minimised times stay readable above other windows.
+        let top = self.book.pinned || self.expanded || self.book.mini;
+        if self.hints_due == 0 && self.top_applied != Some(top) {
+            self.top_applied = Some(top);
+            let level = if top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::AlwaysOnBottom };
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
+        }
+        // The alarm card is drawn by `ui`, which is skipped for a hidden window.
+        if self.book.ringing().next().is_some() {
+            ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
+            // The covered widget drives the alarm card, so keep it brisk.
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
+        self.alarm.set(!self.book.muted && self.book.ringing().next().is_some());
+        // Alt+F4 puts the widget away; only Quit ends it while timers run.
+        if ctx.input(|i| i.viewport().close_requested()) && self.book.any_running() && !self.quitting {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.hide(ctx);
+        }
+        self.save_if_changed();
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let ppp = ctx.pixels_per_point();
+        if let Some(window) = frame.winit_window() {
+            let primary = window.primary_monitor();
+            let monitors: Vec<_> = window.available_monitors().collect();
+            self.primary = monitors.iter().position(|m| Some(m) == primary.as_ref()).unwrap_or(0);
+            self.screens = monitors
+                .into_iter()
+                .map(|m| {
+                    let (p, s) = (m.position(), m.size());
+                    Rect::from_min_size(pos2(p.x as f32, p.y as f32) / ppp, vec2(s.width as f32, s.height as f32) / ppp)
+                })
+                .collect();
+        }
+        self.keys(&ctx);
+        glass::trace::add(if crate::theme::get().dark { "theme:dark" } else { "theme:light" }, egui::Pos2::ZERO);
+
+        let outer = ctx.input(|i| i.viewport().outer_rect);
+        self.monitor = ctx.input(|i| i.viewport().monitor_size).unwrap_or(self.monitor);
+        let screen = outer.map_or_else(
+            || Rect::from_min_size(egui::Pos2::ZERO, self.monitor),
+            |r| screen_at(&self.screens, r.center(), self.monitor),
+        );
+        // Losing focus folds the panel away, once it has had focus; one that
+        // never got focus folds after a while.
+        match ctx.input(|i| i.viewport().focused) {
+            Some(true) => self.had_focus = true,
+            // An alarm takes the focus, and must not cost a half-typed timer.
+            Some(false) if self.had_focus && self.book.ringing().next().is_none() => self.expanded = false,
+            _ => {}
+        }
+        // The alarm has the focus. Once it is gone the panel gets the same time
+        // to get it back as when it first opened.
+        if self.book.ringing().next().is_some() {
+            self.had_focus = false;
+            self.expanded_since = store::now_ms();
+        }
+        if self.expanded && !self.had_focus && store::now_ms() - self.expanded_since > UNFOCUSED_PANEL_MS {
+            self.expanded = false;
+        }
+        if !self.expanded {
+            self.had_focus = false;
+            self.confirm_quit = false;
+            self.settings_open = false;
+            self.fonts_open = false;
+            // A half-typed name must not attach itself to the next preset.
+            self.name.clear();
+            self.duration.clear();
+            self.bad_duration = false;
+            for t in &mut self.book.timers {
+                if t.name.trim().is_empty() {
+                    t.name = describe(t.duration);
+                }
+            }
+        }
+
+        let margin = if self.minimised() { MINI_MARGIN } else { MARGIN };
+        let radius = if self.minimised() { 16 } else { RADIUS };
+        let usable = self.usable(screen, ppp).size();
+        let card = ui.max_rect().shrink(margin);
+        // Registered first, so buttons on top of it take their own clicks.
+        let background = ui.interact(card, ui.scope_id().with("background"), Sense::click_and_drag());
+        if background.drag_started() && !self.minimised() {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        glass::shadow(ui.painter(), card, radius);
+        let backdrop = Backdrop {
+            texture: self.wallpaper.as_ref(),
+            window: outer.map_or(pos2(0.0, 0.0), |r| (r.min - screen.min).to_pos2()),
+            monitor: screen.size(),
+            native: self.native_glass,
+        };
+        glass::panel(ui.painter(), card, radius, &backdrop);
+
+        let size = if self.expanded {
+            glass::trace::add("panel", card.center());
+            self.panel(ui, card, usable)
+        } else if self.book.mini {
+            let size = self.mini(ui, card, usable);
+            if background.clicked() {
+                self.minimise(false);
+            }
+            size
+        } else {
+            let pointer = ctx.input(|i| i.pointer.hover_pos()).filter(|p| card.contains(*p));
+            let size = self.widget(ui, card, pointer, usable);
+            if background.clicked() {
+                self.open_panel(&ctx);
+            }
+            size
+        };
+        self.place(&ctx, size, outer);
+        glass::trace::flush("main", ppp);
+        self.alarm_card(&ctx);
+        self.save_if_changed();
+        self.schedule_repaint(&ctx);
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.alarm.set(false);
+        self.tray = None;
+        self.save_if_changed();
+    }
+}
+
+impl App {
+    /// Draws again when the next shown second changes, so counting is even.
+    fn schedule_repaint(&self, ctx: &egui::Context) {
+        if self.hidden {
+            return;
+        }
+        let now = store::now_ms();
+        let next = self
+            .book
+            .timers
+            .iter()
+            .filter(|t| matches!(t.phase, Phase::Running { .. }))
+            .map(|t| t.remaining(now) % 1000 + 5)
+            .min();
+        if let Some(ms) = next {
+            ctx.request_repaint_after(Duration::from_millis(ms));
+        }
+        if self.book.stopwatch.running() && (self.book.stopwatch_tab || self.book.mini) {
+            let step = if self.expanded { 33 } else { 100 };
+            ctx.request_repaint_after(Duration::from_millis(step));
+        }
+    }
+}
