@@ -299,6 +299,9 @@ pub struct Book {
     /// Shrunk to the small strip of times at the bottom right.
     pub mini: bool,
     pub settings: Settings,
+    /// The saved file could not be read or moved aside: do not write over it.
+    #[serde(skip)]
+    pub keep_old: bool,
 }
 
 impl Default for Book {
@@ -313,6 +316,7 @@ impl Default for Book {
             pinned: false,
             mini: false,
             settings: Settings::default(),
+            keep_old: false,
         }
     }
 }

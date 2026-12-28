@@ -66,13 +66,8 @@ impl App {
         // not enough, the window manager picks its own.
         let mine = here
             .and_then(|h| self.screens.iter().position(|s| *s == h))
-            .or_else(|| (!self.screens.is_empty()).then_some(self.primary.min(self.screens.len() - 1)));
+            .or_else(|| self.screens.len().checked_sub(1).map(|last| self.primary.min(last)));
         let mut dismiss_all = false;
-        let mute_pressed = |ui: &egui::Ui| {
-            ui.input(|i| {
-                i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::M, pressed: true, repeat: false, .. }))
-            })
-        };
         for i in 0..self.screens.len() {
             if mine.is_some_and(|m| m != i) {
                 let builder = window("Time's up (other screen)").with_fullscreen(true).with_monitor(i);
@@ -80,9 +75,6 @@ impl App {
                     ui.painter().rect_filled(ui.max_rect(), 0, Color32::from_black_alpha(150));
                     if armed && ui.input(|inp| inp.key_pressed(Key::Escape)) {
                         dismiss_all = true;
-                    }
-                    if mute_pressed(ui) {
-                        self.book.muted = !self.book.muted;
                     }
                     if ui.input(|inp| inp.viewport().close_requested()) {
                         if armed {
@@ -177,9 +169,6 @@ impl App {
                     glass::pill(ui, "Dismiss all   (Esc)", vec2(ui.available_width(), 32.0), None, 12.5)
                 });
                 let escape = armed && ui.input(|i| i.key_pressed(Key::Escape));
-                if mute_pressed(ui) {
-                    self.book.muted = !self.book.muted;
-                }
                 if all.is_some_and(|r| r.clicked() && ready) || escape || dismiss_all {
                     for (id, ..) in &ringing {
                         self.book.dismiss(*id, now);

@@ -105,9 +105,11 @@ pub struct App {
     top_applied: Option<bool>,
     pub login: Option<bool>,
     /// Size, position and pixel scale last asked of the window system.
-    applied: Option<(Vec2, egui::Pos2, f32)>,
+    applied: Option<(Vec2, egui::Pos2, f32, f32)>,
     /// Until then the window is still settling, so its position is not saved.
     settle_until: Instant,
+    /// The user has dragged the widget and the new place is not yet saved.
+    dragging: bool,
     drawn_at: Instant,
     /// The pointer is still on the size buttons just used, now and last frame.
     pub hold_zoom: bool,
@@ -201,6 +203,7 @@ impl App {
             login: platform::starts_at_login(),
             applied: None,
             settle_until: Instant::now() + Duration::from_millis(700),
+            dragging: false,
             drawn_at: Instant::now(),
             hold_zoom: false,
             hold_zoom_was: false,
@@ -329,6 +332,9 @@ impl App {
                     self.save_retry_at = Some(Instant::now() + Duration::from_secs(2));
                 }
             }
+        } else {
+            self.save_error = None;
+            self.save_retry_at = None;
         }
     }
 
@@ -519,6 +525,8 @@ impl App {
             return;
         }
         let ppp = ctx.pixels_per_point();
+        // The monitor's own scale; `ppp` also includes the Size setting.
+        let native = ctx.native_pixels_per_point().unwrap_or(1.0);
         let monitor = self.monitor;
         let screen_of = |p: egui::Pos2| screen_at(&self.screens, p, monitor);
         if self.book.anchor.is_none() {
@@ -545,7 +553,7 @@ impl App {
             )
         };
         let pointer_down = ctx.input(|i| i.pointer.any_down());
-        let dpi_changed = self.applied.is_some_and(|(_, _, p)| (p - ppp).abs() > 0.001);
+        let dpi_changed = self.applied.is_some_and(|(.., n)| (n - native).abs() > 0.001);
         let save_anchor = |this: &mut Self, outer: Rect| {
             let screen = screen_at(&this.screens, outer.center(), monitor);
             let right = outer.center().x > screen.center().x;
@@ -556,11 +564,12 @@ impl App {
                 right,
                 bottom,
             });
-            this.applied = Some((size, outer.min, ppp));
+            this.applied = Some((size, outer.min, ppp, native));
+            this.dragging = false;
         };
         // A drag that lands on a monitor with a different DPI must keep the new
         // monitor's position rather than snapping back to the old anchor.
-        if !pointer_down && dpi_changed && !self.expanded && !self.book.mini
+        if self.dragging && !pointer_down && dpi_changed && !self.expanded && !self.book.mini
             && let Some(outer) = outer
             && (outer.min - to).length() > 1.5
             && ((outer.size() - size).length() < 2.0 || screen_of(outer.center()) != screen_of(near))
@@ -568,13 +577,14 @@ impl App {
             save_anchor(self, outer);
             return;
         }
-        let changed = self.applied.is_none_or(|(s, t, p)| {
+        let changed = self.applied.is_none_or(|(s, t, p, _)| {
             (s - size).length() > 0.5 || (t - to).length() > 0.5 || (!pointer_down && (p - ppp).abs() > 0.001)
         });
         if changed && !(pointer_down && !self.expanded && !self.book.mini && dpi_changed) {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(to));
-            self.applied = Some((size, to, ppp));
+            self.applied = Some((size, to, ppp, native));
+            self.dragging = false;
             self.settle_until = Instant::now() + Duration::from_millis(700);
             return;
         }
@@ -673,7 +683,8 @@ impl eframe::App for App {
             self.ringing_seen_at = None;
         }
         self.alarm.set(!self.book.muted && self.book.ringing().next().is_some());
-        let busy = self.book.any_running() || self.expanded || self.hints_due.is_some();
+        let busy = self.book.any_running() || self.expanded || self.hints_due.is_some()
+            || self.save_retry_at.is_some();
         self.busy.store(busy, Ordering::Relaxed);
         // Alt+F4 puts the widget away; only Quit ends it while timers run or ring.
         if ctx.input(|i| i.viewport().close_requested())
@@ -759,6 +770,7 @@ impl eframe::App for App {
         let background = ui.interact(card, ui.scope_id().with("background"), Sense::click_and_drag());
         if background.drag_started() && !self.minimised() && !self.expanded {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            self.dragging = true;
         }
         glass::shadow(ui.painter(), card, radius);
         let backdrop = Backdrop {

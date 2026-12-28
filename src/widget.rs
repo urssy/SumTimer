@@ -370,7 +370,7 @@ impl App {
         let now = store::now_ms();
         let mut rows: Vec<(f32, Color32, String, String, bool)> = Vec::new();
         let mut timers = self.book.timers.clone();
-        timers.sort_by_key(|t| (!t.ringing(), t.remaining(now)));
+        timers.sort_by_key(|t| t.remaining(now));
         let sw = &self.book.stopwatch;
         let sw_row = (sw.running() || sw.elapsed(now) > 0 || !sw.laps.is_empty()).then(|| {
             let elapsed = sw.elapsed(now);
@@ -382,14 +382,10 @@ impl App {
             let color = if sw.running() { look.accent } else { look.paused() };
             (left, color, format_stopwatch(elapsed), "Stopwatch".into(), sw.running())
         });
-        for t in timers.iter().filter(|t| t.ringing()) {
-            let (color, _, left) = state_of(t, now);
-            rows.push((left, color, format_countdown(t.remaining(now)), title(t), true));
-        }
         if let Some(row) = sw_row {
             rows.push(row);
         }
-        for t in timers.iter().filter(|t| !t.ringing()) {
+        for t in &timers {
             let (color, _, left) = state_of(t, now);
             let live = matches!(t.phase, Phase::Running { .. });
             rows.push((left, color, format_countdown(t.remaining(now)), title(t), live));

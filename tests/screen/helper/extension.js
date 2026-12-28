@@ -792,6 +792,20 @@ export default class Driver extends Extension {
         check(await this.waitFor(() => this.at('Dismiss', 0, 'alarm'), 20000), 'a timer asked of a resting widget rings');
         await this.click('Dismiss', 0, 'alarm');
 
+        // --- the size setting must not move the saved corner at start ---
+        for (const scale of [75, 125]) {
+            await this.quit();
+            const anchor = {x: 1500, y: 80, right: true, bottom: false};
+            this.seed({anchor, settings: {scale}});
+            await this.start();
+            await sleep(3000);
+            check(JSON.stringify(this.state.anchor) === JSON.stringify(anchor), `corner kept at size ${scale}`,
+                JSON.stringify(this.state.anchor));
+        }
+        await this.quit();
+        this.seed({});
+        await this.start();
+
         // --- hidden ---
         await this.custom('unseen', '6s');
         await this.click('Quit');

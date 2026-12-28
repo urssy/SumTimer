@@ -107,6 +107,7 @@ fn sanitize(book: &mut Book) {
 pub fn load(dir: &Path) -> Book {
     let path = dir.join("state.json");
     let aside = |why: String| {
+        let mut fresh = Book::default();
         let mut backup = dir.join("state.json.bad");
         if backup.symlink_metadata().is_ok() {
             let ts = now_ms();
@@ -122,9 +123,12 @@ pub fn load(dir: &Path) -> Book {
                 "sumtimer: unreadable state ({why}); saved as {}",
                 backup.file_name().unwrap_or_default().to_string_lossy()
             ),
-            Err(e) => eprintln!("sumtimer: unreadable state ({why}); could not move aside: {e}"),
+            Err(e) => {
+                eprintln!("sumtimer: unreadable state ({why}); could not move aside: {e}");
+                fresh.keep_old = true;
+            }
         }
-        Book::default()
+        fresh
     };
     match fs::read(&path) {
         Ok(bytes) => {
@@ -138,6 +142,9 @@ pub fn load(dir: &Path) -> Book {
 }
 
 pub fn save(dir: &Path, book: &Book) -> io::Result<()> {
+    if book.keep_old {
+        return Err(io::Error::other("the old state file could not be moved aside, so it is left as it is"));
+    }
     write_atomic(&dir.join("state.json"), &serde_json::to_vec_pretty(book)?)
 }
 

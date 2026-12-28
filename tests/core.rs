@@ -451,3 +451,19 @@ fn unreadable_io_error_preserves_original_bytes_across_load_add_save() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_moved_aside_is_never_written_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("sumtimer-locked-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("state.json"), "not a book").unwrap();
+    let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let book = store::load(&dir);
+    mode(0o700);
+    assert!(store::save(&dir, &book).is_err());
+    assert_eq!(std::fs::read_to_string(dir.join("state.json")).unwrap(), "not a book");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

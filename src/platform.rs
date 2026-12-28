@@ -235,9 +235,7 @@ impl Alarm {
             if self.player.is_none() && !resting && self.misses < 3 && self.made.1 > 0 {
                 self.player = self.spawn();
                 if self.player.is_none() {
-                    // spawn() already tried every available player.
-                    self.misses = 3;
-                    self.failed = Some(Instant::now());
+                    self.missed();
                 }
             }
         } else {
