@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs SumTimer for the current user (no root needed).
 #
-#   curl -fsSL https://raw.githubusercontent.com/urssy/SumTimer/main/packaging/install.sh | sh
+#   curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/urssy/SumTimer/main/packaging/install.sh | sh
 #
 # Run from a copy of the source it builds it (needs cargo); otherwise it
 # downloads the latest release. Options:

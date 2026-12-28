@@ -324,9 +324,12 @@ impl Book {
             return None;
         }
         let duration = duration.min(MAX_MS);
-        let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
-        let name: String = name.trim().chars().take(MAX_NAME).collect();
+        let mut id = self.next_id.max(1);
+        while self.timers.iter().any(|t| t.id == id) {
+            id = if id == u64::MAX { 1 } else { id + 1 };
+        }
+        self.next_id = if id == u64::MAX { 1 } else { id + 1 };
+        let name: String = name.trim().chars().filter(|c| !c.is_control()).take(MAX_NAME).collect();
         let name = if name.is_empty() { describe(duration) } else { name };
         let mut timer = Timer { id, name, duration, phase: Phase::Ready, repeat: false, span: 0 };
         timer.start(now);

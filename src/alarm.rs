@@ -166,6 +166,9 @@ impl App {
                     glass::pill(ui, "Dismiss all   (Esc)", vec2(ui.available_width(), 32.0), None, 12.5)
                 });
                 let escape = armed && ui.input(|i| i.key_pressed(Key::Escape));
+                if ui.input(|i| i.key_pressed(Key::M)) {
+                    self.book.muted = !self.book.muted;
+                }
                 if all.is_some_and(|r| r.clicked() && ready) || escape || dismiss_all {
                     for (id, ..) in &ringing {
                         self.book.dismiss(*id, now);

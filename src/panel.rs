@@ -392,7 +392,7 @@ impl App {
             self.font_filter.clear();
         }
         glass::label(ui.painter(), button.center(), Align2::CENTER_CENTER, button.width() - 16.0,
-            &chosen_font, FontId::proportional(12.0), look.text());
+            &chosen_font, bold(12.0), look.text());
         if self.fonts_open {
             self.font_list(ui);
         }
@@ -422,6 +422,8 @@ impl App {
         }
         if self.alarm.broken() {
             ui.colored_label(look.red_text(), "No sound: no audio player could play");
+        } else if volume == 0 {
+            ui.colored_label(look.muted(), "Volume is 0%");
         }
 
         let row = line(ui, "Mute alarms");
@@ -464,6 +466,8 @@ impl App {
             self.book.muted = false;
             self.book.pinned = false;
             self.fonts_open = false;
+            self.font_filter.clear();
+            self.login_error = None;
         }
     }
 
@@ -476,6 +480,10 @@ impl App {
         glass::trace::add("field:font", search.rect.center());
         let wanted = self.font_filter.to_lowercase();
         let names: Vec<&String> = glass::families().iter().filter(|n| n.to_lowercase().contains(&wanted)).collect();
+        if names.is_empty() {
+            ui.colored_label(look.muted(), "No matching fonts");
+            return;
+        }
         egui::ScrollArea::vertical().id_salt("fonts").max_height(132.0).auto_shrink([false, true]).show_rows(
             ui,
             22.0,

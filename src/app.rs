@@ -93,6 +93,7 @@ pub struct App {
     pub list_used: f32,
     pub login_error: Option<String>,
     pub save_error: Option<String>,
+    save_retry_at: Option<Instant>,
     /// Window id, for the widget hints.
     xid: Option<u32>,
     hints_due: Option<Instant>,
@@ -116,6 +117,7 @@ pub struct App {
     /// Time since boot and wall clock at the last frame, to notice the latter
     /// being set.
     clock: Option<(u64, u64)>,
+    last_wall: u64,
     clock_checked: Option<Instant>,
     /// Something is counting, so the heartbeat thread must keep waking us.
     busy: Arc<AtomicBool>,
@@ -123,6 +125,7 @@ pub struct App {
     inbox_ready: Arc<AtomicBool>,
     /// Alarms on the card, so a new one can hold the buttons again.
     pub ringing_ids: Vec<u64>,
+    ringing_seen_at: Option<Instant>,
     pub last_focus: Option<Instant>,
 }
 
@@ -183,10 +186,11 @@ impl App {
             quitting: false,
             ringing_since: None,
             alarm_height: 200.0,
-            panel_chrome: [240.0; 3],
+            panel_chrome: [240.0, 190.0, 110.0],
             list_used: 0.0,
             login_error: None,
             save_error: None,
+            save_retry_at: None,
             xid: platform::x11_window(cc),
             hints_due: Some(Instant::now() + Duration::from_millis(500)),
             expanded: false,
@@ -202,10 +206,12 @@ impl App {
             hold_zoom_was: false,
             scripts,
             clock: None,
+            last_wall: store::now_ms(),
             clock_checked: None,
             busy,
             inbox_ready,
             ringing_ids: Vec::new(),
+            ringing_seen_at: None,
             last_focus: None,
         }
     }
@@ -301,10 +307,14 @@ impl App {
 
     fn save_if_changed(&mut self) {
         if self.book != self.saved {
+            if self.save_retry_at.is_some_and(|at| Instant::now() < at) {
+                return;
+            }
             match store::save(&self.dir, &self.book) {
                 Ok(()) => {
                     self.saved = self.book.clone();
                     self.save_error = None;
+                    self.save_retry_at = None;
                 }
                 Err(e) => {
                     let msg = e.to_string();
@@ -312,6 +322,7 @@ impl App {
                         eprintln!("sumtimer: could not save: {msg}");
                         self.save_error = Some(msg);
                     }
+                    self.save_retry_at = Some(Instant::now() + Duration::from_secs(2));
                 }
             }
         }
@@ -324,6 +335,10 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
+        // While an alarm is ringing, keep keys strictly on the alarm card.
+        if self.book.ringing().next().is_some() {
+            return;
+        }
         // A held key must act once: auto-repeat would stack up timers.
         let pressed = |key, command: bool| {
             ctx.input(|i| {
@@ -437,7 +452,12 @@ impl App {
     fn apply_settings(&mut self, ctx: &egui::Context) {
         let s = self.book.settings.clone();
         // Fonts for other scripts stay once loaded.
-        let names = self.book.timers.iter().map(|t| t.name.as_str()).chain([self.name.as_str()]);
+        let names = self
+            .book
+            .timers
+            .iter()
+            .map(|t| t.name.as_str())
+            .chain([self.name.as_str(), self.font_filter.as_str()]);
         let scripts = names.fold(self.scripts, |found, name| found | glass::scripts(name));
         if self.font_applied != s.font || scripts != self.scripts {
             glass::install_fonts(ctx, &s.font, scripts);
@@ -539,7 +559,7 @@ impl App {
         if !pointer_down && dpi_changed && !self.expanded && !self.book.mini
             && let Some(outer) = outer
             && (outer.min - to).length() > 1.5
-            && (outer.size() - size).length() < 2.0
+            && ((outer.size() - size).length() < 2.0 || screen_of(outer.center()) != screen_of(near))
         {
             save_anchor(self, outer);
             return;
@@ -579,7 +599,10 @@ impl eframe::App for App {
         }
         self.drawn_at = Instant::now();
         let now = store::now_ms();
-        if self.clock_checked.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+        let wall_jumped = now.abs_diff(self.last_wall) > 1500;
+        let timer_due = self.book.timers.iter().any(|t| matches!(t.phase, Phase::Running { deadline } if now >= deadline));
+        self.last_wall = now;
+        if wall_jumped || timer_due || self.clock_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
             self.clock_checked = Some(Instant::now());
             if let Some(boot) = platform::since_boot_ms() {
                 match self.clock {
@@ -632,19 +655,27 @@ impl eframe::App for App {
         }
         // The alarm card is drawn by `ui`, which is skipped for a hidden window.
         if self.book.ringing().next().is_some() {
+            if self.ringing_seen_at.is_none() {
+                self.ringing_seen_at = Some(Instant::now());
+            }
             if self.ringing_since.is_none() {
                 ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
             }
             // The covered widget drives the alarm card: brisk while it appears,
             // then slowly. A click or key redraws at once either way.
-            let fresh = self.ringing_since.is_none_or(|since| since.elapsed() < Duration::from_secs(2));
+            let fresh = self.ringing_since.or(self.ringing_seen_at).is_none_or(|since| since.elapsed() < Duration::from_secs(2));
             ctx.request_repaint_after(Duration::from_millis(if fresh { 33 } else { 250 }));
+        } else {
+            self.ringing_seen_at = None;
         }
         self.alarm.set(!self.book.muted && self.book.ringing().next().is_some());
         let busy = self.book.any_running() || self.expanded || self.hints_due.is_some();
         self.busy.store(busy, Ordering::Relaxed);
-        // Alt+F4 puts the widget away; only Quit ends it while timers run.
-        if ctx.input(|i| i.viewport().close_requested()) && self.book.any_running() && !self.quitting {
+        // Alt+F4 puts the widget away; only Quit ends it while timers run or ring.
+        if ctx.input(|i| i.viewport().close_requested())
+            && (self.book.any_running() || self.book.ringing().next().is_some())
+            && !self.quitting
+        {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.hide(ctx);
         }

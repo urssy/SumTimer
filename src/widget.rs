@@ -183,8 +183,8 @@ impl App {
         }
         if self.book.muted {
             // Fixed position clear of both the minimise button and ring 0's arc,
-            // so hovering never slides the mute mark out from under the pointer.
-            let corner = Rect::from_min_size(card.min + vec2(32.0, 7.0), Vec2::splat(18.0));
+            // and aligned vertically with minimise's center y (card.min.y + 19).
+            let corner = Rect::from_min_size(card.min + vec2(32.0, 10.0), Vec2::splat(18.0));
             if glass::icon(ui, corner, Icon::Muted, "muted", None).clicked() {
                 self.book.muted = false;
             }
@@ -241,7 +241,8 @@ impl App {
         let look = theme::get();
         let id = format!("ring:{slot}");
         let response = ui.interact(row, ui.scope_id().with(&id), Sense::click());
-        if response.hovered() {
+        let over = pointer.is_some_and(|p| row.contains(p));
+        if over {
             ui.painter().rect_filled(row, 12, look.fill(14));
         }
         let (color, _, left) = state_of(t, now);
@@ -255,13 +256,15 @@ impl App {
             _ => title(t),
         };
         let time = format_countdown(t.remaining(now));
-        let over = pointer.is_some_and(|p| row.contains(p));
-        let wide = glass::digits_width(p, &time, match time.len() { 0..=5 => 19.0, 6..=7 => 16.0, _ => 14.0 });
         let dsize = match time.len() { 0..=5 => 19.0, 6..=7 => 16.0, _ => 14.0 };
+        let wide = glass::digits_width(p, &time, dsize);
         let start = row.right() - if over { 30.0 } else { 6.0 } - wide;
         let from = row.left() + 40.0;
-        glass::label(p, pos2(from, row.center().y), Align2::LEFT_CENTER, (start - 8.0 - from).max(12.0), &under,
-            FontId::proportional(13.0), look.muted());
+        let name_room = start - 8.0 - from;
+        if name_room >= 12.0 {
+            glass::label(p, pos2(from, row.center().y), Align2::LEFT_CENTER, name_room, &under,
+                FontId::proportional(13.0), look.muted());
+        }
         glass::digits(p, pos2(start + wide / 2.0, row.center().y), &time, dsize, look.text());
         let cross = Rect::from_center_size(pos2(row.right() - 13.0, row.center().y), Vec2::splat(20.0));
         if over && glass::icon(ui, cross, Icon::Close, &format!("delete:{slot}"), None).clicked() {
@@ -401,9 +404,11 @@ impl App {
             let wide = glass::digits_width(p, time, 13.0);
             let ink = if *live { look.text() } else { look.muted() };
             glass::digits(p, pos2(card.left() + 32.0 + wide / 2.0, y), time, 13.0, ink);
-            let name_room = (card.right() - 12.0 - (card.left() + 32.0 + wide + 8.0)).max(24.0);
-            glass::label(p, pos2(card.right() - 12.0, y), Align2::RIGHT_CENTER, name_room, name,
-                FontId::proportional(11.0), look.muted());
+            let name_room = card.right() - 12.0 - (card.left() + 32.0 + wide + 8.0);
+            if name_room >= 12.0 {
+                glass::label(p, pos2(card.right() - 12.0, y), Align2::RIGHT_CENTER, name_room, name,
+                    FontId::proportional(11.0), look.muted());
+            }
         }
         if shown < rows.len() {
             let text = format!("+{} more", rows.len() - shown);
@@ -421,7 +426,8 @@ impl App {
             let rect = Rect::from_center_size(pos2(card.center().x, y), vec2(80.0, MINI_ROW));
             let resp = ui.interact(rect, ui.scope_id().with("mini_unmute"), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Unmute"));
-            ui.painter().text(pos2(card.center().x, y), Align2::CENTER_CENTER, "Sound off", bold(11.0), look.red_text());
+            let ink = if resp.hovered() { look.text() } else { look.red_text() };
+            ui.painter().text(pos2(card.center().x, y), Align2::CENTER_CENTER, "Sound off", bold(11.0), ink);
             if resp.clicked() {
                 self.book.muted = false;
             }

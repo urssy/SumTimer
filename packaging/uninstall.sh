@@ -16,7 +16,7 @@ if command -v gsettings >/dev/null; then
   BASE=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings
   # Drops one quoted entry from a GNOME list such as ['a', 'b'].
   without() {
-    esc=$(printf '%s' "$1" | sed 's/[.[\*^$()+?{|}\\]/\\&/g')
+    esc=$(printf '%s' "$1" | sed 's/[.[\*^$\\|]/\\&/g')
     sed "s|, '$esc'||; s|'$esc', ||; s|\['$esc'\]|[]|"
   }
   for id in open 10m 30m 1h; do

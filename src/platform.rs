@@ -251,11 +251,22 @@ pub enum Desktop {
     WorkArea([f32; 4]),
 }
 
+/// Maps GNOME's `color-scheme` value to dark/light. GNOME uses `'default'` for
+/// its standard Light theme; only `None` (tool missing/failed) defaults to Dark.
+fn scheme_is_dark(scheme: Option<&str>) -> bool {
+    match scheme {
+        Some("prefer-dark") => true,
+        Some("prefer-light" | "default") => false,
+        Some(s) => s.contains("dark"),
+        None => true,
+    }
+}
+
 /// Reads the desktop's theme once at startup so Light mode does not flash Dark.
-/// Defaults to Dark when unavailable or unset, matching Windows.
+/// Defaults to Dark when unavailable, matching Windows.
 pub fn initial_dark() -> bool {
     if cfg!(target_os = "linux") {
-        gsettings("org.gnome.desktop.interface", "color-scheme").is_none_or(|s| !s.contains("light"))
+        scheme_is_dark(gsettings("org.gnome.desktop.interface", "color-scheme").as_deref())
     } else {
         true
     }
@@ -283,8 +294,7 @@ pub fn watch_desktop(wake: egui::Context) -> mpsc::Receiver<Desktop> {
                 let stamp = settings.as_deref().and_then(modified);
                 if (stamp.is_some() && stamp != seen) || round == 0 {
                     seen = stamp;
-                    let now_dark = gsettings("org.gnome.desktop.interface", "color-scheme")
-                        .is_none_or(|s| !s.contains("light"));
+                    let now_dark = scheme_is_dark(gsettings("org.gnome.desktop.interface", "color-scheme").as_deref());
                     if dark != Some(now_dark) {
                         dark = Some(now_dark);
                         send(Desktop::Dark(now_dark));

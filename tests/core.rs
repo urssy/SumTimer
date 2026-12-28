@@ -368,6 +368,13 @@ fn load_sanitizes_timers_and_next_id() {
     assert_eq!(loaded.timers[0].duration, 1);
     assert_eq!(loaded.timers[0].span, MAX_MS);
     assert_eq!(loaded.timers[0].name.chars().count(), MAX_NAME);
+    // Single id == u64::MAX must wrap next_id to 1 so add() never collides.
+    std::fs::write(dir.join("state.json"), r#"{"timers":[{"id":18446744073709551615,"name":"max","duration":60000,"phase":"Ready"}],"next_id":18446744073709551615}"#).unwrap();
+    let mut max_book = store::load(&dir);
+    assert_eq!(max_book.next_id, 1);
+    let new_id = max_book.add("a\nb\x1b", 60_000, T).unwrap();
+    assert_ne!(new_id, u64::MAX);
+    assert!(!max_book.get_mut(new_id).unwrap().name.chars().any(char::is_control));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

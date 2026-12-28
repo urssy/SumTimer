@@ -94,6 +94,9 @@ fn sanitize(book: &mut Book) {
             next = if next == u64::MAX { 1 } else { next + 1 };
         }
     }
+    while seen.contains(&next) {
+        next = if next == u64::MAX { 1 } else { next + 1 };
+    }
     book.next_id = next;
 }
 
@@ -103,7 +106,13 @@ pub fn load(dir: &Path) -> Book {
     let aside = |why: String| {
         let mut backup = dir.join("state.json.bad");
         if backup.exists() {
-            backup = dir.join(format!("state.json.{}.bad", now_ms()));
+            let ts = now_ms();
+            backup = dir.join(format!("state.json.{ts}.bad"));
+            let mut n = 1u32;
+            while backup.exists() {
+                backup = dir.join(format!("state.json.{ts}.{n}.bad"));
+                n += 1;
+            }
         }
         eprintln!("sumtimer: unreadable state ({why}); saved as {}", backup.file_name().unwrap_or_default().to_string_lossy());
         let _ = fs::rename(&path, backup);
@@ -129,13 +138,19 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("tmp");
-    let mut file = fs::File::create(&tmp)?;
-    file.write_all(bytes)?;
-    // On the disk before it takes the old file's place, so a power cut cannot
-    // leave an empty one.
-    file.sync_all()?;
-    drop(file);
-    fs::rename(tmp, path)?;
+    let res = (|| -> io::Result<()> {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        // On the disk before it takes the old file's place, so a power cut cannot
+        // leave an empty one.
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res?;
     #[cfg(unix)]
     if let Some(parent) = path.parent()
         && let Ok(dir) = fs::File::open(parent)

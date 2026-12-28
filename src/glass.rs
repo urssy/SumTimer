@@ -185,17 +185,21 @@ pub fn panel(painter: &Painter, rect: Rect, radius: u8, backdrop: &Backdrop) {
             // Same "zoom" fit the desktop uses for the wallpaper.
             let image = texture.resolution_vec2();
             let monitor = backdrop.monitor;
-            let scale = (monitor.x / image.x).max(monitor.y / image.y);
-            let offset = (image * scale - monitor) / 2.0;
-            let at = |p: Pos2| {
-                let x = (backdrop.window.x + p.x).clamp(0.0, monitor.x);
-                let y = (backdrop.window.y + p.y).clamp(0.0, monitor.y);
-                pos2((x + offset.x) / (image.x * scale), (y + offset.y) / (image.y * scale))
-            };
-            let uv = Rect::from_min_max(at(rect.min), at(rect.max));
-            let shade = Color32::from_white_alpha((255.0 * look.solid) as u8);
-            painter.add(RectShape::filled(rect, r, shade).with_texture(texture.id(), uv));
-            painter.rect_filled(rect, r, look.glass(if look.dark { 214 } else { 200 }));
+            if image.x <= 0.0 || image.y <= 0.0 || monitor.x <= 0.0 || monitor.y <= 0.0 {
+                painter.rect_filled(rect, r, look.glass(242));
+            } else {
+                let scale = (monitor.x / image.x).max(monitor.y / image.y);
+                let offset = (image * scale - monitor) / 2.0;
+                let at = |p: Pos2| {
+                    let x = (backdrop.window.x + p.x).clamp(0.0, monitor.x);
+                    let y = (backdrop.window.y + p.y).clamp(0.0, monitor.y);
+                    pos2((x + offset.x) / (image.x * scale), (y + offset.y) / (image.y * scale))
+                };
+                let uv = Rect::from_min_max(at(rect.min), at(rect.max));
+                let shade = Color32::from_white_alpha((255.0 * look.solid) as u8);
+                painter.add(RectShape::filled(rect, r, shade).with_texture(texture.id(), uv));
+                painter.rect_filled(rect, r, look.glass(if look.dark { 214 } else { 200 }));
+            }
         }
         _ => {
             painter.rect_filled(rect, r, look.glass(if backdrop.native { 150 } else { 242 }));
@@ -206,7 +210,8 @@ pub fn panel(painter: &Painter, rect: Rect, radius: u8, backdrop: &Backdrop) {
 }
 
 pub fn shadow(painter: &Painter, rect: Rect, radius: u8) {
-    let alpha = (90.0 * theme::get().solid) as u8;
+    let solid = theme::get().solid;
+    let alpha = (90.0 * solid * solid) as u8;
     let shadow = Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(alpha) };
     painter.add(shadow.as_shape(rect, CornerRadius::same(radius)));
 }
@@ -244,7 +249,10 @@ pub fn ring(painter: &Painter, center: Pos2, radius: f32, width: f32, left: f32,
 }
 
 fn button_fill(response: &Response, color: Option<Color32>) -> Color32 {
-    let lift = if response.is_pointer_button_down_on() {
+    let enabled = response.enabled();
+    let lift = if !enabled {
+        0
+    } else if response.is_pointer_button_down_on() {
         40
     } else if response.hovered() || response.has_focus() {
         18
@@ -254,7 +262,7 @@ fn button_fill(response: &Response, color: Option<Color32>) -> Color32 {
     match color {
         Some(c) if c == Color32::WHITE && lift > 0 => c.lerp_to_gamma(Color32::from_gray(208), f32::from(lift) / 180.0),
         Some(c) => c.lerp_to_gamma(Color32::WHITE, f32::from(lift) / 255.0),
-        None => theme::get().fill(24 + lift),
+        None => theme::get().fill(if enabled { 24 + lift } else { 12 }),
     }
 }
 
@@ -331,7 +339,8 @@ pub fn switch(ui: &mut Ui, row: Rect, name: &str, on: bool) -> bool {
     let fill = if on { look.accent } else { look.fill(50) };
     ui.painter().rect_filled(rect, 11, fill);
     let x = if on { rect.right() - 11.0 } else { rect.left() + 11.0 };
-    ui.painter().circle_filled(pos2(x, rect.center().y), 9.0, Color32::WHITE);
+    let knob = if on { theme::on(fill) } else { Color32::WHITE };
+    ui.painter().circle_filled(pos2(x, rect.center().y), 9.0, knob);
     trace::add(name, rect.center());
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, name));
@@ -429,10 +438,11 @@ pub fn icon(ui: &mut Ui, rect: Rect, icon: Icon, name: &str, color: Option<Color
 
 /// Width of the equal cells `digits` puts its characters in (cached per font & size).
 fn digit_cell(painter: &Painter, font: &FontId) -> f32 {
+    type CellCache = Vec<((u64, u32, u32), f32)>;
     thread_local! {
-        static CACHE: RefCell<Vec<((u64, u32), f32)>> = const { RefCell::new(Vec::new()) };
+        static CACHE: RefCell<CellCache> = const { RefCell::new(Vec::new()) };
     }
-    let key = (FONT_GEN.load(Ordering::Relaxed), font.size.to_bits());
+    let key = (FONT_GEN.load(Ordering::Relaxed), font.size.to_bits(), painter.pixels_per_point().to_bits());
     if let Some((_, w)) = CACHE.with(|c| c.borrow().iter().find(|e| e.0 == key).copied()) {
         return w;
     }
