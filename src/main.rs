@@ -54,7 +54,8 @@ fn main() -> ExitCode {
                     Phase::Paused { .. } => "paused",
                     _ => "ringing",
                 };
-                let clean: String = t.name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+                let fallback = if t.name.trim().is_empty() { sumtimer::core::describe(t.duration) } else { t.name.clone() };
+                let clean: String = fallback.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
                 println!("{}\t{}\t{state}\t{clean}", t.id, format_countdown(t.remaining(now)));
             }
             return ExitCode::SUCCESS;
@@ -77,12 +78,19 @@ fn main() -> ExitCode {
     let mut create = std::fs::DirBuilder::new();
     create.recursive(true);
     #[cfg(unix)]
-    if std::env::var_os("SUMTIMER_DIR").is_none() {
+    if std::env::var_os("SUMTIMER_DIR").is_none_or(|v| v.is_empty()) {
         std::os::unix::fs::DirBuilderExt::mode(&mut create, 0o700);
+    }
+    let no_screen = cfg!(target_os = "linux")
+        && ["DISPLAY", "WAYLAND_DISPLAY"].iter().all(|v| std::env::var_os(v).is_none_or(|d| d.is_empty()));
+    let lock_path = dir.join("lock");
+    if no_screen && matches!(command, Command::Start { .. }) && !lock_path.exists() {
+        eprintln!("sumtimer: no screen to open the widget on, so no timer was started");
+        return ExitCode::FAILURE;
     }
     let lock = create
         .create(&dir)
-        .and_then(|()| OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("lock")));
+        .and_then(|()| OpenOptions::new().create(true).write(true).truncate(false).open(&lock_path));
     let lock = match lock {
         Ok(lock) => lock,
         Err(e) => {
@@ -100,8 +108,6 @@ fn main() -> ExitCode {
         }
     };
     // With no screen to open on (over SSH, say) a new timer would sit unseen.
-    let no_screen = cfg!(target_os = "linux")
-        && ["DISPLAY", "WAYLAND_DISPLAY"].iter().all(|v| std::env::var_os(v).is_none_or(|d| d.is_empty()));
     if first && no_screen && matches!(command, Command::Start { .. }) {
         eprintln!("sumtimer: no screen to open the widget on, so no timer was started");
         return ExitCode::FAILURE;

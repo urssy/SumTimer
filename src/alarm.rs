@@ -26,7 +26,7 @@ fn window(title: &str) -> egui::ViewportBuilder {
 impl App {
     pub fn alarm_card(&mut self, ctx: &egui::Context) {
         let now = store::now_ms();
-        let ringing: Vec<(u64, String, u64, bool)> = self
+        let ringing: Vec<(u64, String, String, u64, bool)> = self
             .book
             .ringing()
             .map(|t| {
@@ -36,12 +36,12 @@ impl App {
                 };
                 // A name cleared in the panel still needs something to show.
                 let name = if t.name.trim().is_empty() { describe(t.duration) } else { t.name.clone() };
-                let name = match late {
-                    0 => name,
-                    1..60 => format!("{name} · {late} min ago"),
-                    _ => format!("{name} · {} h ago", late / 60),
+                let age = match late {
+                    0 => String::new(),
+                    1..60 => format!("{late} min ago"),
+                    _ => format!("{} h ago", late / 60),
                 };
-                (t.id, name, t.duration, t.repeat)
+                (t.id, name, age, t.duration, t.repeat)
             })
             .collect();
         if ringing.is_empty() {
@@ -68,6 +68,11 @@ impl App {
             .and_then(|h| self.screens.iter().position(|s| *s == h))
             .or_else(|| (!self.screens.is_empty()).then_some(self.primary.min(self.screens.len() - 1)));
         let mut dismiss_all = false;
+        let mute_pressed = |ui: &egui::Ui| {
+            ui.input(|i| {
+                i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::M, pressed: true, repeat: false, .. }))
+            })
+        };
         for i in 0..self.screens.len() {
             if mine.is_some_and(|m| m != i) {
                 let builder = window("Time's up (other screen)").with_fullscreen(true).with_monitor(i);
@@ -76,7 +81,7 @@ impl App {
                     if armed && ui.input(|inp| inp.key_pressed(Key::Escape)) {
                         dismiss_all = true;
                     }
-                    if ui.input(|inp| inp.key_pressed(Key::M)) {
+                    if mute_pressed(ui) {
                         self.book.muted = !self.book.muted;
                     }
                     if ui.input(|inp| inp.viewport().close_requested()) {
@@ -132,12 +137,15 @@ impl App {
                 // Room for the title, "Dismiss all" and the margins.
                 let list = (screen.height() - 170.0).max(120.0);
                 egui::ScrollArea::vertical().max_height(list).auto_shrink([false, true]).show(ui, |ui| {
-                    for (id, name, duration, repeat) in &ringing {
+                    for (id, name, age, duration, repeat) in &ringing {
                         ui.add_space(4.0);
                         ui.vertical_centered(|ui| {
                             let shown = if *repeat { format!("{name} · repeats") } else { name.clone() };
                             let text = egui::RichText::new(shown).size(19.0).color(look.muted());
                             ui.add(egui::Label::new(text).truncate());
+                            if !age.is_empty() {
+                                ui.label(egui::RichText::new(age).size(12.0).color(look.muted()));
+                            }
                         });
                         ui.horizontal(|ui| {
                             let size = vec2((ui.available_width() - 16.0) / 3.0, 40.0);
@@ -169,7 +177,7 @@ impl App {
                     glass::pill(ui, "Dismiss all   (Esc)", vec2(ui.available_width(), 32.0), None, 12.5)
                 });
                 let escape = armed && ui.input(|i| i.key_pressed(Key::Escape));
-                if ui.input(|i| i.key_pressed(Key::M)) {
+                if mute_pressed(ui) {
                     self.book.muted = !self.book.muted;
                 }
                 if all.is_some_and(|r| r.clicked() && ready) || escape || dismiss_all {

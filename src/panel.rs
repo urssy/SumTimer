@@ -360,7 +360,7 @@ impl App {
         if pointing && (steps != 0 || self.hold_zoom_was) {
             self.hold_zoom = true;
         }
-        if self.hold_zoom {
+        if self.hold_zoom && (ui.ctx().zoom_factor() - f32::from(scale) / 100.0).abs() > 0.001 {
             ui.colored_label(look.muted(), "Move pointer off row to apply size");
         }
 
@@ -472,6 +472,7 @@ impl App {
             self.fonts_open = false;
             self.font_filter.clear();
             self.login_error = None;
+            self.alarm.reset_error();
         }
     }
 

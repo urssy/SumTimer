@@ -44,7 +44,7 @@ pub fn data_dir() -> PathBuf {
 /// Timer names are private: keep the app's own folder to its owner.
 pub fn keep_private(dir: &Path) {
     #[cfg(unix)]
-    if std::env::var_os("SUMTIMER_DIR").is_none() {
+    if std::env::var_os("SUMTIMER_DIR").is_none_or(|v| v.is_empty()) {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
     }
@@ -75,7 +75,9 @@ fn sanitize(book: &mut Book) {
     book.settings.clamp();
     let mut seen = std::collections::HashSet::new();
     let mut next = book.next_id.max(1);
-    for t in &mut book.timers {
+    let mut all_ids = std::collections::HashSet::new();
+    for t in &book.timers {
+        all_ids.insert(t.id);
         next = next.max(t.id.saturating_add(1));
     }
     for t in &mut book.timers {
@@ -86,11 +88,12 @@ fn sanitize(book: &mut Book) {
         }
         t.name = t.name.chars().filter(|c| !c.is_control()).take(crate::core::MAX_NAME).collect();
         if !seen.insert(t.id) {
-            while seen.contains(&next) {
+            while seen.contains(&next) || all_ids.contains(&next) {
                 next = if next == u64::MAX { 1 } else { next + 1 };
             }
             t.id = next;
             seen.insert(t.id);
+            all_ids.insert(t.id);
             next = if next == u64::MAX { 1 } else { next + 1 };
         }
     }

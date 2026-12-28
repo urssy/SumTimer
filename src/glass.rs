@@ -283,13 +283,16 @@ pub fn capsule(ui: &mut Ui, rect: Rect, label_text: &str, color: Option<Color32>
     let r = CornerRadius::same((rect.height() / 2.0).min(127.0) as u8);
     ui.painter().rect_filled(rect, r, button_fill(&response, color));
     let text = if !ui.is_enabled() {
-        look.fill(90)
+        look.fill(130)
     } else if let Some(fill) = color {
         theme::on(fill)
     } else {
         look.text()
     };
     label(ui.painter(), rect.center(), Align2::CENTER_CENTER, (rect.width() - 8.0).max(8.0), label_text, bold(font), text);
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, r, Stroke::new(1.5, look.text()), StrokeKind::Inside);
+    }
     trace::add(label_text, rect.center());
     describe(ui, &response, label_text);
     response
@@ -309,10 +312,10 @@ pub fn segmented(ui: &mut Ui, width: f32, labels: &[&str], chosen: usize) -> Opt
     ui.painter().rect_filled(track, 14, look.fill(18));
     let part = (track.width() - 4.0) / labels.len() as f32;
     let mut clicked = None;
-    for (i, label) in labels.iter().enumerate() {
+    for (i, text) in labels.iter().enumerate() {
         let min = track.min + vec2(2.0 + part * i as f32, 2.0);
         let rect = Rect::from_min_size(min, vec2(part, track.height() - 4.0));
-        let response = at(ui, rect, label);
+        let response = at(ui, rect, text);
         if i == chosen {
             ui.painter().rect_filled(rect, 12, look.raised());
         } else if response.is_pointer_button_down_on() {
@@ -324,9 +327,9 @@ pub fn segmented(ui: &mut Ui, width: f32, labels: &[&str], chosen: usize) -> Opt
             ui.painter().rect_stroke(rect, 12, Stroke::new(1.5, look.accent), StrokeKind::Inside);
         }
         let color = if i == chosen { look.text() } else { look.muted() };
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, bold(12.0), color);
-        trace::add(label, rect.center());
-        describe(ui, &response, label);
+        label(ui.painter(), rect.center(), Align2::CENTER_CENTER, (rect.width() - 6.0).max(8.0), text, bold(12.0), color);
+        trace::add(text, rect.center());
+        describe(ui, &response, text);
         if response.clicked() {
             clicked = Some(i);
         }
@@ -384,7 +387,7 @@ pub fn icon(ui: &mut Ui, rect: Rect, icon: Icon, name: &str, color: Option<Color
     let p = ui.painter();
     p.circle_filled(c, rect.width() / 2.0, button_fill(&response, color));
     let ink = if !ui.is_enabled() {
-        look.fill(70)
+        look.fill(110)
     } else if let Some(fill) = color {
         theme::on(fill)
     } else {

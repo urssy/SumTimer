@@ -417,6 +417,9 @@ pub fn time_and_name(words: &[String]) -> Option<(u64, String)> {
         let (count, word) = (words.get(at)?, words.get(at + 1)?);
         (number(count) && unit(&word.to_lowercase()).is_some()).then(|| format!("{count} {word}"))
     };
+    if words.first().is_some_and(|w| w.is_empty()) {
+        return None;
+    }
     let (mut time, mut used) = match pair(0) {
         Some(both) => (both, 2),
         None => (words.first()?.clone(), 1),
@@ -462,6 +465,7 @@ pub fn parse_duration(text: &str) -> Option<u64> {
             return None;
         }
     }
+    let text = text.trim();
     if text.contains(':') && text.chars().any(char::is_whitespace) {
         return None;
     }

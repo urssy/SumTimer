@@ -388,6 +388,8 @@ fn leading_zero_units_and_trimmed_names_and_overdue_add() {
     assert_eq!(split("1h 99"), Some((3_600_000, "99".into())));
     assert_eq!(split("1h 0"), Some((3_600_000, "0".into())));
     assert_eq!(parse_duration("1 : 30"), None);
+    assert_eq!(parse_duration(" 5:00 "), Some(300_000));
+    assert_eq!(time_and_name(&["".into(), "5m".into()]), None);
     assert_eq!(parse_duration("1:000"), None);
     assert_eq!(parse_duration("1:0:0"), None);
     assert_eq!(parse_duration("5:0"), None);

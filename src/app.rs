@@ -280,6 +280,10 @@ impl App {
 
     /// Quits, asking first while timers would be silenced by it.
     pub fn ask_quit(&mut self, ctx: &egui::Context) {
+        if self.book.ringing().next().is_some() {
+            // Keep the alarm visible/active instead of silently exiting or hiding confirm_quit behind it.
+            return;
+        }
         if self.book.any_running() {
             self.open_panel(ctx);
             self.confirm_quit = true;
@@ -765,6 +769,7 @@ impl eframe::App for App {
         };
         glass::panel(ui.painter(), card, radius, &backdrop);
 
+        let was_mode = (self.expanded, self.book.mini);
         let size = if self.expanded {
             glass::trace::add("panel", card.center());
             self.panel(ui, card, usable)
@@ -782,7 +787,11 @@ impl eframe::App for App {
             }
             size
         };
-        self.place(&ctx, size, outer);
+        if (self.expanded, self.book.mini) == was_mode {
+            self.place(&ctx, size, outer);
+        } else {
+            ctx.request_repaint();
+        }
         glass::trace::flush("main", ppp);
         self.alarm_card(&ctx);
         self.save_if_changed();

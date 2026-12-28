@@ -114,10 +114,24 @@ impl Alarm {
 
     fn write(&mut self) {
         let tmp = self.file.with_extension("tmp");
-        let res = std::fs::write(&tmp, wav(self.made.0, self.made.1)).and_then(|()| std::fs::rename(&tmp, &self.file));
+        let res = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&wav(self.made.0, self.made.1))?;
+            f.sync_all()?;
+            drop(f);
+            std::fs::rename(&tmp, &self.file)
+        })();
         if let Err(e) = res {
+            let _ = std::fs::remove_file(&tmp);
             eprintln!("sumtimer: cannot write {}: {e}", self.file.display());
         }
+    }
+
+    pub fn reset_error(&mut self) {
+        self.test_failed = false;
+        self.misses = 0;
+        self.failed = None;
     }
 
     /// Every player has been tried and none could play.
