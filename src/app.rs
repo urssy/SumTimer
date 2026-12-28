@@ -93,10 +93,10 @@ pub struct App {
     pub list_used: f32,
     /// Window id, for the widget hints.
     xid: Option<u32>,
-    hints_due: u64,
+    hints_due: Option<Instant>,
     /// The panel is open instead of the widget.
     pub expanded: bool,
-    expanded_since: u64,
+    expanded_since: Instant,
     had_focus: bool,
     pub hidden: bool,
     top_applied: Option<bool>,
@@ -104,7 +104,7 @@ pub struct App {
     /// Size, position and pixel scale last asked of the window system.
     applied: Option<(Vec2, egui::Pos2, f32)>,
     /// Until then the window is still settling, so its position is not saved.
-    settle_until: u64,
+    settle_until: Instant,
     drawn_at: Instant,
     /// The pointer is still on the size buttons just used, now and last frame.
     pub hold_zoom: bool,
@@ -117,7 +117,7 @@ pub struct App {
     /// Something is counting, so the heartbeat thread must keep waking us.
     busy: Arc<AtomicBool>,
     /// Alarms on the card, so a new one can hold the buttons again.
-    pub ringing_count: usize,
+    pub ringing_ids: Vec<u64>,
 }
 
 impl App {
@@ -175,22 +175,22 @@ impl App {
             panel_chrome: 240.0,
             list_used: 0.0,
             xid: platform::x11_window(cc),
-            hints_due: store::now_ms() + 500,
+            hints_due: Some(Instant::now() + Duration::from_millis(500)),
             expanded: false,
-            expanded_since: 0,
+            expanded_since: Instant::now(),
             had_focus: false,
             hidden: false,
             top_applied: None,
             login: platform::starts_at_login(),
             applied: None,
-            settle_until: store::now_ms() + 700,
+            settle_until: Instant::now() + Duration::from_millis(700),
             drawn_at: Instant::now(),
             hold_zoom: false,
             hold_zoom_was: false,
             scripts,
             clock: None,
             busy,
-            ringing_count: 0,
+            ringing_ids: Vec::new(),
         }
     }
 
@@ -212,11 +212,13 @@ impl App {
 
     pub fn open_panel(&mut self, ctx: &egui::Context) {
         self.expanded = true;
-        self.expanded_since = store::now_ms();
+        self.expanded_since = Instant::now();
         self.had_focus = false;
         if self.hidden {
             self.unhide(ctx);
         }
+        self.top_applied = Some(true);
+        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
     }
@@ -239,7 +241,7 @@ impl App {
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         // The window manager places a re-shown window itself: put it back.
         self.applied = None;
-        self.hints_due = store::now_ms() + 300;
+        self.hints_due = Some(Instant::now() + Duration::from_millis(300));
     }
 
     pub fn hide(&mut self, ctx: &egui::Context) {
@@ -311,11 +313,16 @@ impl App {
         }
         let pressed = |key| pressed(key, false);
         if pressed(Key::Escape) {
-            self.expanded = false;
+            if self.fonts_open {
+                self.fonts_open = false;
+            } else {
+                self.expanded = false;
+            }
         }
         let now = store::now_ms();
         for (key, (_, ms)) in [Key::Num1, Key::Num2, Key::Num3].into_iter().zip(PRESETS) {
             if pressed(key) {
+                self.settings_open = false;
                 self.start_timer(ms);
             }
         }
@@ -483,7 +490,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(to));
             self.applied = Some((size, to, ppp));
-            self.settle_until = store::now_ms() + 700;
+            self.settle_until = Instant::now() + Duration::from_millis(700);
             return;
         }
         // At rest: remember where the user dragged the widget.
@@ -492,7 +499,7 @@ impl App {
             && !self.book.mini
             && (outer.min - to).length() > 1.5
             && (outer.size() - size).length() < 2.0
-            && store::now_ms() > self.settle_until
+            && Instant::now() > self.settle_until
             && !ctx.input(|i| i.pointer.any_down());
         if dragged {
             let screen = screen_of(outer.center());
@@ -522,13 +529,16 @@ impl eframe::App for App {
         self.drawn_at = Instant::now();
         let now = store::now_ms();
         if let Some(boot) = platform::since_boot_ms() {
-            if let Some((then_boot, then)) = self.clock {
-                let moved = now as i64 - (then + boot.saturating_sub(then_boot)) as i64;
-                if moved.abs() > 2000 {
-                    self.book.clock_moved(moved);
+            match self.clock {
+                Some((then_boot, then)) => {
+                    let moved = now as i64 - (then + boot.saturating_sub(then_boot)) as i64;
+                    if moved.abs() > 2000 {
+                        self.book.clock_moved(moved);
+                        self.clock = Some((boot, now));
+                    }
                 }
+                None => self.clock = Some((boot, now)),
             }
-            self.clock = Some((boot, now));
         }
         self.outside_requests(ctx);
         while let Ok(change) = self.desktop.try_recv() {
@@ -542,7 +552,8 @@ impl eframe::App for App {
             }
         }
         self.apply_settings(ctx);
-        if self.book.tick(now) {
+        let ringing = self.book.tick(now) || self.book.ringing().next().is_some();
+        if ringing {
             // The alarm card needs its parent window on screen to work fully.
             if self.hidden {
                 self.unhide(ctx);
@@ -552,15 +563,15 @@ impl eframe::App for App {
             }
         }
         // Window managers ignore these until the window is mapped.
-        if self.hints_due != 0 && now >= self.hints_due {
-            self.hints_due = 0;
+        if self.hints_due.is_some_and(|due| Instant::now() >= due) {
+            self.hints_due = None;
             self.top_applied = None;
             platform::make_widget(self.xid);
         }
         // The widget lives on the desktop. The panel floats while in use, and
         // the minimised times stay readable above other windows.
         let top = self.book.pinned || self.expanded || self.book.mini;
-        if self.hints_due == 0 && self.top_applied != Some(top) {
+        if self.hints_due.is_none() && self.top_applied != Some(top) {
             self.top_applied = Some(top);
             let level = if top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::AlwaysOnBottom };
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
@@ -576,7 +587,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(if fresh { 33 } else { 250 }));
         }
         self.alarm.set(!self.book.muted && self.book.ringing().next().is_some());
-        let busy = self.book.any_running() || self.expanded || self.hints_due != 0;
+        let busy = self.book.any_running() || self.expanded || self.hints_due.is_some();
         self.busy.store(busy, Ordering::Relaxed);
         // Alt+F4 puts the widget away; only Quit ends it while timers run.
         if ctx.input(|i| i.viewport().close_requested()) && self.book.any_running() && !self.quitting {
@@ -623,9 +634,9 @@ impl eframe::App for App {
         // to get it back as when it first opened.
         if self.book.ringing().next().is_some() {
             self.had_focus = false;
-            self.expanded_since = store::now_ms();
+            self.expanded_since = Instant::now();
         }
-        if self.expanded && !self.had_focus && store::now_ms().saturating_sub(self.expanded_since) > UNFOCUSED_PANEL_MS {
+        if self.expanded && !self.had_focus && self.expanded_since.elapsed().as_millis() as u64 > UNFOCUSED_PANEL_MS {
             self.expanded = false;
         }
         if !self.expanded {
@@ -644,8 +655,9 @@ impl eframe::App for App {
             }
         }
 
-        // Over other apps the glass must stay solid enough to read.
-        if self.expanded || self.book.mini || self.book.pinned {
+        // Over other apps the glass must stay solid enough to read (except while
+        // previewing transparency in Settings).
+        if !(self.expanded && self.settings_open) && (self.expanded || self.book.mini || self.book.pinned) {
             let look = theme::get();
             theme::set(Palette { solid: look.solid.max(0.75), ..look });
         }

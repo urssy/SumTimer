@@ -46,15 +46,16 @@ impl App {
             .collect();
         if ringing.is_empty() {
             self.ringing_since = None;
-            self.ringing_count = 0;
+            self.ringing_ids.clear();
             return;
         }
+        let ids: Vec<u64> = ringing.iter().map(|(id, ..)| *id).collect();
         let appeared = self.ringing_since.is_none();
         // A new alarm moves the buttons, so they wait again.
-        if appeared || ringing.len() > self.ringing_count {
+        if appeared || ids.iter().any(|id| !self.ringing_ids.contains(id)) {
             self.ringing_since = Some(Instant::now());
         }
-        self.ringing_count = ringing.len();
+        self.ringing_ids = ids;
         // A key or click already on its way must not dismiss what just appeared.
         let held = self.ringing_since.map_or(0, |since| since.elapsed().as_millis());
         let (ready, armed) = (held > 600, held > 1200);
@@ -64,11 +65,22 @@ impl App {
         // A window is put on a monitor by its number: asking for a position is
         // not enough, the window manager picks its own.
         let mine = here.and_then(|h| self.screens.iter().position(|s| *s == h));
+        let mut dismiss_all = false;
         for i in 0..self.screens.len() {
             if mine.is_some_and(|m| m != i) {
-                let builder = window("Time's up (other screen)").with_monitor(i);
+                let builder = window("Time's up (other screen)").with_fullscreen(true).with_monitor(i);
                 ctx.show_viewport_immediate(ViewportId::from_hash_of(("dim", i)), builder, |ui, _| {
                     ui.painter().rect_filled(ui.max_rect(), 0, Color32::from_black_alpha(150));
+                    if armed && ui.input(|inp| inp.key_pressed(Key::Escape)) {
+                        dismiss_all = true;
+                    }
+                    if ui.input(|inp| inp.viewport().close_requested()) {
+                        if armed {
+                            dismiss_all = true;
+                        } else {
+                            ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
+                        }
+                    }
                 });
             }
         }
@@ -98,7 +110,7 @@ impl App {
             let used = ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
                 ui.vertical_centered(|ui| {
                     ui.label(egui::RichText::new("Time's up").font(bold(30.0)));
-                    let silent = if self.book.muted {
+                    let silent = if self.book.muted || self.book.settings.volume == 0 {
                         Some("Sound is off")
                     } else {
                         self.alarm.broken().then_some("No sound: no audio player could play")
@@ -147,7 +159,7 @@ impl App {
                     glass::pill(ui, "Dismiss all   (Esc)", vec2(ui.available_width(), 32.0), None, 12.5)
                 });
                 let escape = armed && ui.input(|i| i.key_pressed(Key::Escape));
-                if all.is_some_and(|r| r.clicked() && ready) || escape {
+                if all.is_some_and(|r| r.clicked() && ready) || escape || dismiss_all {
                     for (id, ..) in &ringing {
                         self.book.dismiss(*id, now);
                     }
@@ -164,9 +176,13 @@ impl App {
             glass::trace::add("card:max", card.max);
             glass::trace::flush("alarm", ui.ctx().pixels_per_point());
             // Closing the card counts as dismissing it.
-            if armed && ui.input(|i| i.viewport().close_requested()) {
-                for (id, ..) in &ringing {
-                    self.book.dismiss(*id, now);
+            if ui.input(|i| i.viewport().close_requested()) {
+                if armed {
+                    for (id, ..) in &ringing {
+                        self.book.dismiss(*id, now);
+                    }
+                } else {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
                 }
             }
         });

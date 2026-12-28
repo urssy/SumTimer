@@ -60,10 +60,10 @@ fn dial(ui: &mut Ui, center: Pos2, radius: f32, left: f32, color: Color32, time:
     };
     glass::digits(p, center - vec2(0.0, radius * 0.1), time, size, look.text());
     let line = center + vec2(0.0, radius * 0.36);
-    let mut job = egui::text::LayoutJob::simple_singleline(under.into(), FontId::proportional(12.0), look.muted());
-    job.wrap = egui::text::TextWrapping::truncate_at_width(radius * 1.3);
-    let galley = p.layout_job(job);
     let mark_width = if mark == Mark::None { 0.0 } else { 11.0 };
+    let mut job = egui::text::LayoutJob::simple_singleline(under.into(), FontId::proportional(12.0), look.muted());
+    job.wrap = egui::text::TextWrapping::truncate_at_width((radius * 1.3 - mark_width).max(12.0));
+    let galley = p.layout_job(job);
     let x = line.x - (galley.size().x + mark_width) / 2.0;
     match mark {
         // A small triangle for "will start", two bars for "running".
@@ -109,15 +109,9 @@ impl App {
         if self.book.ringing().next().is_some() {
             return self.widget_size(usable);
         }
-        if pointer.is_some() {
-            let corner = Rect::from_min_size(card.min + vec2(8.0, 8.0), Vec2::splat(22.0));
-            if glass::icon(ui, corner, Icon::Minimise, "minimise", None).clicked() {
-                self.minimise(true);
-            }
-        }
         if self.book.stopwatch_tab {
             self.stopwatch_widget(ui, card);
-            self.mute_mark(ui, card);
+            self.corner_marks(ui, card, pointer.is_some());
             return small;
         }
         let now = store::now_ms();
@@ -173,20 +167,26 @@ impl App {
             }
         }
         self.presets(ui, card, &timers);
-        self.mute_mark(ui, card);
+        self.corner_marks(ui, card, pointer.is_some());
         self.widget_size(usable)
     }
 
-    /// Muted alarms must not go unnoticed. Clicking the mark turns sound on.
-    /// Drawn last, so a ring's wider click area does not lie over it.
-    fn mute_mark(&mut self, ui: &mut Ui, card: Rect) {
-        if !self.book.muted {
-            return;
+    /// Top-left controls: minimise on hover, and muted alarms (clicking turns
+    /// sound on). Drawn last, so a ring's wider click area does not lie over them.
+    fn corner_marks(&mut self, ui: &mut Ui, card: Rect, hovering: bool) {
+        if hovering {
+            let corner = Rect::from_min_size(card.min + vec2(8.0, 8.0), Vec2::splat(22.0));
+            if glass::icon(ui, corner, Icon::Minimise, "minimise", None).clicked() {
+                self.minimise(true);
+            }
         }
-        // Beside the minimise button: every ring's delete button is top right.
-        let corner = Rect::from_min_size(card.min + vec2(34.0, 9.0), Vec2::splat(20.0));
-        if glass::icon(ui, corner, Icon::Muted, "muted", None).clicked() {
-            self.book.muted = false;
+        if self.book.muted {
+            // Fixed position beside where the minimise button appears on hover,
+            // so hovering never slides the mute mark out from under the pointer.
+            let corner = Rect::from_min_size(card.min + vec2(34.0, 9.0), Vec2::splat(20.0));
+            if glass::icon(ui, corner, Icon::Muted, "muted", None).clicked() {
+                self.book.muted = false;
+            }
         }
     }
 
@@ -248,8 +248,11 @@ impl App {
         let ring = pos2(row.left() + 18.0, row.center().y);
         glass::ring(p, ring, 13.0, 4.0, left, color);
         glass::trace::add(&id, ring);
-        let paused = matches!(t.phase, Phase::Paused { .. });
-        let under = if paused { format!("Paused · {}", title(t)) } else { title(t) };
+        let under = match t.phase {
+            Phase::Paused { .. } => format!("Paused · {}", title(t)),
+            Phase::Ready => format!("Ready · {}", title(t)),
+            _ => title(t),
+        };
         let time = format_countdown(t.remaining(now));
         let over = pointer.is_some_and(|p| row.contains(p));
         let wide = glass::digits_width(p, &time, 19.0);
@@ -365,7 +368,6 @@ impl App {
         for t in &timers {
             let (color, _, left) = state_of(t, now);
             let live = matches!(t.phase, Phase::Running { .. } | Phase::Ringing { .. });
-            let color = if matches!(t.phase, Phase::Ready) { look.paused() } else { color };
             rows.push((left, color, format_countdown(t.remaining(now)), title(t), live));
         }
         let fits = ((usable.y * 0.5 - 16.0) / MINI_ROW).max(1.0) as usize;
@@ -375,10 +377,11 @@ impl App {
         for (i, (left, color, time, name, live)) in rows.iter().take(shown).enumerate() {
             let y = row_at(i);
             glass::ring(p, pos2(card.left() + 18.0, y), 6.0, 2.5, *left, *color);
-            p.text(pos2(card.left() + 32.0, y), Align2::LEFT_CENTER, time, bold(13.0),
-                if *live { look.text() } else { look.muted() });
-            glass::trace::add(&format!("digits:{time}"), pos2(card.left() + 32.0, y));
-            glass::label(p, pos2(card.right() - 12.0, y), Align2::RIGHT_CENTER, card.width() - 112.0, name,
+            let wide = glass::digits_width(p, time, 13.0);
+            let ink = if *live { look.text() } else { look.muted() };
+            glass::digits(p, pos2(card.left() + 32.0 + wide / 2.0, y), time, 13.0, ink);
+            let name_room = (card.right() - 12.0 - (card.left() + 32.0 + wide + 8.0)).max(24.0);
+            glass::label(p, pos2(card.right() - 12.0, y), Align2::RIGHT_CENTER, name_room, name,
                 FontId::proportional(11.0), look.muted());
         }
         if shown < rows.len() {

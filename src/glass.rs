@@ -36,7 +36,7 @@ pub fn families() -> &'static [String] {
             .filter(|n| !["Emoji", "Symbol", "Dingbat"].iter().any(|bad| n.contains(bad)) && n != DEFAULT_FONT)
             .collect();
         names.sort_by_key(|n| n.to_lowercase());
-        names.dedup();
+        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         names.insert(0, DEFAULT_FONT.into());
         names
     })
@@ -57,7 +57,9 @@ fn system_face(family: &str, weight: fontdb::Weight) -> Option<egui::FontData> {
 }
 
 /// Scripts Inter cannot draw, with the fonts systems commonly carry for them.
-const SCRIPTS: [(u32, u32, &[&str]); 11] = [
+const SCRIPTS: [(u32, u32, &[&str]); 13] = [
+    (0x0590, 0x05FF, &["Noto Sans Hebrew", "DejaVu Sans", "Segoe UI"]),
+    (0x0600, 0x06FF, &["Noto Sans Arabic", "DejaVu Sans", "Segoe UI"]),
     (0x0900, 0x097F, &["Noto Sans Devanagari", "Nirmala UI", "Lohit Devanagari"]),
     (0x0980, 0x09FF, &["Noto Sans Bengali", "Nirmala UI"]),
     (0x0A00, 0x0A7F, &["Noto Sans Gurmukhi", "Nirmala UI"]),
@@ -172,11 +174,11 @@ pub fn panel(painter: &Painter, rect: Rect, radius: u8, backdrop: &Backdrop) {
             let scale = (monitor.x / image.x).max(monitor.y / image.y);
             let offset = (image * scale - monitor) / 2.0;
             let at = |p: Pos2| {
-                let x = (backdrop.window.x + p.x).rem_euclid(monitor.x);
+                let x = (backdrop.window.x + p.x).clamp(0.0, monitor.x);
                 let y = (backdrop.window.y + p.y).clamp(0.0, monitor.y);
                 pos2((x + offset.x) / (image.x * scale), (y + offset.y) / (image.y * scale))
             };
-            let uv = Rect::from_min_size(at(rect.min), rect.size() / (image * scale));
+            let uv = Rect::from_min_max(at(rect.min), at(rect.max));
             let shade = Color32::from_white_alpha((255.0 * look.solid) as u8);
             painter.add(RectShape::filled(rect, r, shade).with_texture(texture.id(), uv));
             painter.rect_filled(rect, r, look.glass(if look.dark { 214 } else { 200 }));
@@ -343,8 +345,8 @@ pub fn icon(ui: &mut Ui, rect: Rect, icon: Icon, name: &str, color: Option<Color
     p.circle_filled(c, rect.width() / 2.0, button_fill(&response, color));
     let ink = if !ui.is_enabled() {
         look.fill(70)
-    } else if color == Some(look.accent) {
-        theme::on(look.accent)
+    } else if let Some(fill) = color {
+        theme::on(fill)
     } else {
         look.text()
     };

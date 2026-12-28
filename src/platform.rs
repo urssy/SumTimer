@@ -27,7 +27,8 @@ pub fn wav(sound: Sound, volume: u8) -> Vec<u8> {
                 .filter(|(start, ..)| t >= *start && (sound != Sound::Beep || t - start < 0.12))
                 .map(|&(start, hz, fade)| {
                     let age: f32 = t - start;
-                    let envelope = (age * 200.0).min(1.0) * (-age * fade).exp();
+                    let fade_out = if sound == Sound::Beep { ((0.12 - age) * 100.0).clamp(0.0, 1.0) } else { 1.0 };
+                    let envelope = (age * 200.0).min(1.0) * fade_out * (-age * fade).exp();
                     envelope * (std::f32::consts::TAU * hz * age).sin()
                 })
                 .sum();
@@ -99,7 +100,9 @@ impl Alarm {
     }
 
     fn write(&mut self) {
-        if let Err(e) = std::fs::write(&self.file, wav(self.made.0, self.made.1)) {
+        let tmp = self.file.with_extension("tmp");
+        let res = std::fs::write(&tmp, wav(self.made.0, self.made.1)).and_then(|()| std::fs::rename(&tmp, &self.file));
+        if let Err(e) = res {
             eprintln!("sumtimer: cannot write {}: {e}", self.file.display());
         }
     }
@@ -118,6 +121,8 @@ impl Alarm {
     pub fn configure(&mut self, sound: Sound, volume: u8) {
         if self.made != (sound, volume) {
             self.made = (sound, volume);
+            self.misses = 0;
+            self.failed = None;
             self.write();
         }
     }
@@ -125,8 +130,16 @@ impl Alarm {
     /// Plays the sound once, to try it out.
     pub fn test(&mut self) {
         self.stop();
+        self.misses = 0;
+        self.failed = None;
+        if self.made.1 == 0 {
+            return;
+        }
         self.player = self.spawn();
-        self.preview = true;
+        if self.player.is_none() {
+            self.missed();
+        }
+        self.preview = self.player.is_some();
     }
 
     fn spawn(&self) -> Option<Child> {
@@ -149,21 +162,29 @@ impl Alarm {
         let status = self.player.as_mut().map(|p| p.try_wait());
         // Started but could not play (no sound server, say): try another, and
         // not at once, or a broken setup spins.
-        if let Some(Ok(Some(status))) = &status {
-            if status.success() {
-                self.misses = 0;
-            } else {
-                self.missed();
+        match &status {
+            Some(Ok(Some(status))) => {
+                if status.success() {
+                    self.misses = 0;
+                } else {
+                    self.missed();
+                }
+                self.player = None;
+                self.preview = false;
             }
-            self.player = None;
-            self.preview = false;
+            Some(Err(_)) => {
+                self.missed();
+                self.player = None;
+                self.preview = false;
+            }
+            _ => {}
         }
         if ringing {
             let resting = self.failed.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
             if self.preview {
                 self.stop();
             }
-            if self.player.is_none() && !resting {
+            if self.player.is_none() && !resting && !self.broken() && self.made.1 > 0 {
                 self.player = self.spawn();
                 if self.player.is_none() {
                     self.missed();
@@ -237,13 +258,20 @@ pub fn watch_desktop(wake: egui::Context) -> mpsc::Receiver<Desktop> {
                     }
                     wallpaper = wallpaper_path(now_dark);
                 }
-                if let Some(path) = &wallpaper {
-                    let now_shown = Some((path.clone(), modified(Path::new(path))));
-                    if shown != now_shown {
-                        shown = now_shown;
-                        // Plain glass is better than the previous picture.
-                        send(Desktop::Wallpaper(blurred_wallpaper(path)));
+                match &wallpaper {
+                    Some(path) => {
+                        let now_shown = Some((path.clone(), modified(Path::new(path))));
+                        if shown != now_shown {
+                            shown = now_shown;
+                            // Plain glass is better than the previous picture.
+                            send(Desktop::Wallpaper(blurred_wallpaper(path)));
+                        }
                     }
+                    None if shown.is_some() => {
+                        shown = None;
+                        send(Desktop::Wallpaper(None));
+                    }
+                    None => {}
                 }
                 let now_area = work_area();
                 if area != now_area {

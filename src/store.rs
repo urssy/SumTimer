@@ -68,10 +68,21 @@ pub fn load(dir: &Path) -> Book {
         Ok(bytes) => {
             let mut book: Book = serde_json::from_slice(&bytes).unwrap_or_else(|e| aside(e.to_string()));
             book.settings.clamp();
+            let mut next = book.next_id;
+            for t in &mut book.timers {
+                t.duration = t.duration.clamp(1, crate::core::MAX_MS);
+                t.span = t.span.min(crate::core::MAX_MS);
+                t.name = t.name.chars().take(crate::core::MAX_NAME).collect();
+                next = next.max(t.id.saturating_add(1));
+            }
+            book.next_id = next;
             book
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Book::default(),
-        Err(e) => aside(e.to_string()),
+        Err(e) => {
+            eprintln!("sumtimer: cannot read {}: {e}", path.display());
+            Book::default()
+        }
     }
 }
 
@@ -90,7 +101,14 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // leave an empty one.
     file.sync_all()?;
     drop(file);
-    fs::rename(tmp, path)
+    fs::rename(tmp, path)?;
+    #[cfg(unix)]
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 pub fn send(dir: &Path, command: &Command) -> io::Result<()> {

@@ -11,7 +11,7 @@ mod widget;
 
 use sumtimer::core::{Phase, format_countdown, time_and_name};
 use sumtimer::store::{self, Command};
-use std::fs::File;
+use std::fs::{OpenOptions, TryLockError};
 use std::process::{ExitCode, Stdio};
 
 const HELP: &str = "SumTimer: stopwatch and named timers
@@ -25,6 +25,10 @@ fn main() -> ExitCode {
     let dir = store::data_dir();
     let command = match args.first().map(String::as_str) {
         None => Command::Show,
+        Some("start") if matches!(args.get(1).map(String::as_str), Some("--help" | "-h")) => {
+            println!("{HELP}");
+            return ExitCode::SUCCESS;
+        }
         Some("start") => match time_and_name(&args[1..]) {
             Some((ms, name)) => Command::Start { name, ms },
             None => {
@@ -68,7 +72,9 @@ fn main() -> ExitCode {
     if std::env::var_os("SUMTIMER_DIR").is_none() {
         std::os::unix::fs::DirBuilderExt::mode(&mut create, 0o700);
     }
-    let lock = create.create(&dir).and_then(|()| File::create(dir.join("lock")));
+    let lock = create
+        .create(&dir)
+        .and_then(|()| OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("lock")));
     let lock = match lock {
         Ok(lock) => lock,
         Err(e) => {
@@ -77,7 +83,14 @@ fn main() -> ExitCode {
         }
     };
     store::keep_private(&dir);
-    let first = lock.try_lock().is_ok();
+    let first = match lock.try_lock() {
+        Ok(()) => true,
+        Err(TryLockError::WouldBlock) => false,
+        Err(TryLockError::Error(e)) => {
+            eprintln!("sumtimer: cannot lock {}: {e}", dir.display());
+            return ExitCode::FAILURE;
+        }
+    };
     // With no screen to open on (over SSH, say) a new timer would sit unseen.
     let no_screen = cfg!(target_os = "linux")
         && ["DISPLAY", "WAYLAND_DISPLAY"].iter().all(|v| std::env::var_os(v).is_none_or(|d| d.is_empty()));

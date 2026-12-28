@@ -69,6 +69,9 @@ impl App {
             let tabs = ["Timers", "Stopwatch", "Settings"];
             if let Some(i) = glass::segmented(ui, ui.available_width(), &tabs, chosen) {
                 self.settings_open = i == 2;
+                if self.settings_open {
+                    self.login = platform::starts_at_login();
+                }
                 if i < 2 {
                     self.book.stopwatch_tab = i == 1;
                 }
@@ -163,7 +166,9 @@ impl App {
                 };
                 glass::ring(ui.painter(), dial, 15.0, 4.0, left, color);
 
-                let name = Rect::from_min_size(row.min + vec2(46.0, 7.0), vec2(row.width() - 222.0, 17.0));
+                let wide_name = matches!(t.phase, Phase::Ready | Phase::Ringing { .. });
+                let name_w = row.width() - if wide_name { 186.0 } else { 222.0 };
+                let name = Rect::from_min_size(row.min + vec2(46.0, 7.0), vec2(name_w, 17.0));
                 // A child ui, so placing the field does not move the next row.
                 let mut field = ui.new_child(UiBuilder::new().max_rect(name));
                 let rename = field.add(egui::TextEdit::singleline(&mut t.name)
@@ -184,8 +189,8 @@ impl App {
                     6..=7 => 16.0,
                     _ => 14.0,
                 };
-                ui.painter().text(row.min + vec2(46.0, 37.0), Align2::LEFT_CENTER, &text, bold(size), look.text());
-                glass::trace::add(&format!("digits:{text}"), dial);
+                let wide = glass::digits_width(ui.painter(), &text, size);
+                glass::digits(ui.painter(), row.min + vec2(46.0 + wide / 2.0, 37.0), &text, size, look.text());
 
                 // Buttons, from the right: delete, main action, repeat, extra.
                 let round = |right: f32| {
@@ -279,7 +284,9 @@ impl App {
             // The lap under way on top, then the finished ones, newest first.
             let under_way = Some(sw.current_lap(now)).filter(|&lap| lap > 0);
             let laps = sw.laps.iter().copied().chain(under_way).collect::<Vec<_>>();
-            for (i, lap) in laps.iter().enumerate().rev() {
+            let mut running = 0u64;
+            let totals: Vec<u64> = laps.iter().map(|&lap| { running = running.saturating_add(lap); running }).collect();
+            for (i, (&lap, &total)) in laps.iter().zip(&totals).enumerate().rev() {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
                 let color = match extremes {
                     Some((fast, _)) if fast == i => look.green_text(),
@@ -290,10 +297,12 @@ impl App {
                 let p = ui.painter();
                 let font = FontId::proportional(13.0);
                 p.text(row.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, format!("Lap {}", i + 1),
-                    font.clone(), color);
-                p.text(row.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, format_stopwatch(*lap), font.clone(), color);
-                let total: u64 = laps[..=i].iter().sum();
-                p.text(row.center(), Align2::CENTER_CENTER, format_stopwatch(total), font, look.muted());
+                    font, color);
+                let lap_text = format_stopwatch(lap);
+                let lap_w = glass::digits_width(p, &lap_text, 12.0);
+                glass::digits(p, row.right_center() - vec2(10.0 + lap_w / 2.0, 0.0), &lap_text, 12.0, color);
+                let total_text = format_stopwatch(total);
+                glass::digits(p, row.center(), &total_text, 12.0, look.muted());
             }
         });
         self.list_used = shown.inner_rect.height();
@@ -360,12 +369,14 @@ impl App {
 
         let row = line(ui, "Font");
         let button = Rect::from_min_size(pos2(row.right() - CONTROL, row.center().y - 14.0), vec2(CONTROL, 28.0));
-        let shown: String = self.book.settings.font.chars().take(26).collect();
+        let chosen_font = self.book.settings.font.clone();
         glass::trace::add("font", button.center());
-        if glass::capsule(ui, button, &shown, None, 12.0).clicked() {
+        if glass::capsule(ui, button, "", None, 12.0).clicked() {
             self.fonts_open = !self.fonts_open;
             self.font_filter.clear();
         }
+        glass::label(ui.painter(), button.center(), Align2::CENTER_CENTER, button.width() - 16.0,
+            &chosen_font, FontId::proportional(12.0), look.text());
         if self.fonts_open {
             self.font_list(ui);
         }
@@ -389,6 +400,9 @@ impl App {
         if steps != 0 {
             let s = &mut self.book.settings;
             s.volume = s.volume.saturating_add_signed(steps as i8 * 10).min(100);
+        }
+        if self.alarm.broken() {
+            ui.colored_label(look.red_text(), "No sound: no audio player could play");
         }
 
         let row = line(ui, "Mute alarms");

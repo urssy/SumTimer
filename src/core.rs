@@ -56,7 +56,7 @@ impl Timer {
             Phase::Paused { remaining } => remaining,
             _ => return,
         };
-        self.phase = Phase::Running { deadline: now + left };
+        self.phase = Phase::Running { deadline: now.saturating_add(left) };
     }
 
     pub fn pause(&mut self, now: u64) {
@@ -76,11 +76,17 @@ impl Timer {
     /// Adds time to a running or paused timer; from ringing this is a snooze.
     pub fn add(&mut self, ms: u64, now: u64) {
         match self.phase {
-            Phase::Ready => self.duration = self.duration.saturating_add(ms).min(MAX_MS),
+            Phase::Ready => {
+                let was_unnamed = !self.named();
+                self.duration = self.duration.saturating_add(ms).min(MAX_MS);
+                if was_unnamed {
+                    self.name = describe(self.duration);
+                }
+            }
             Phase::Running { .. } => {
                 let left = self.remaining(now).saturating_add(ms).min(MAX_MS);
                 self.span = self.span.saturating_add(ms).clamp(left, MAX_MS);
-                self.phase = Phase::Running { deadline: now + left };
+                self.phase = Phase::Running { deadline: now.saturating_add(left) };
             }
             Phase::Paused { remaining } => {
                 let left = remaining.saturating_add(ms).min(MAX_MS);
@@ -89,7 +95,7 @@ impl Timer {
             }
             Phase::Ringing { .. } => {
                 self.span = ms.min(MAX_MS);
-                self.phase = Phase::Running { deadline: now + self.span };
+                self.phase = Phase::Running { deadline: now.saturating_add(self.span) };
             }
         }
     }
@@ -101,7 +107,7 @@ impl Timer {
 
     /// Named by the user, not just after its length.
     pub fn named(&self) -> bool {
-        self.name != describe(self.duration)
+        !self.name.trim().is_empty() && self.name != describe(self.duration)
     }
 
     pub fn ringing(&self) -> bool {
@@ -127,7 +133,7 @@ impl Stopwatch {
         self.started.is_some()
     }
     pub fn elapsed(&self, now: u64) -> u64 {
-        self.acc + self.started.map_or(0, |s| now.saturating_sub(s))
+        self.acc.saturating_add(self.started.map_or(0, |s| now.saturating_sub(s)))
     }
     pub fn current_lap(&self, now: u64) -> u64 {
         self.elapsed(now).saturating_sub(self.laps.iter().sum())
@@ -339,7 +345,8 @@ impl Book {
     /// not pile up.
     pub fn dismiss(&mut self, id: u64, now: u64) {
         match self.get_mut(id) {
-            Some(t) if t.repeat && t.ringing() => t.restart(now),
+            Some(t) if !t.ringing() => {}
+            Some(t) if t.repeat => t.restart(now),
             Some(t) if t.named() => t.reset(),
             Some(_) => self.remove(id),
             None => {}
@@ -370,8 +377,10 @@ impl Book {
     pub fn clock_moved(&mut self, by: i64) {
         let shift = |at: &mut u64| *at = at.saturating_add_signed(by);
         for t in &mut self.timers {
-            if let Phase::Running { deadline } = &mut t.phase {
-                shift(deadline);
+            match &mut t.phase {
+                Phase::Running { deadline } => shift(deadline),
+                Phase::Ringing { since } => shift(since),
+                _ => {}
             }
         }
         if let Some(started) = &mut self.stopwatch.started {
@@ -502,5 +511,9 @@ pub fn describe(ms: u64) -> String {
     let s = ms / 1000;
     let parts = [(s / 3600, "h"), (s / 60 % 60, "m"), (s % 60, "s")];
     let text: Vec<_> = parts.iter().filter(|p| p.0 > 0).map(|p| format!("{}{}", p.0, p.1)).collect();
-    format!("{} timer", text.join(" "))
+    if text.is_empty() {
+        "0s timer".into()
+    } else {
+        format!("{} timer", text.join(" "))
+    }
 }

@@ -312,3 +312,61 @@ fn a_clock_set_forward_does_not_ring_early() {
     assert!(!book.tick(now));
     assert_eq!((book.timers[0].remaining(now), book.stopwatch.elapsed(now)), (540_000, 60_000));
 }
+
+#[test]
+fn dismiss_ignores_non_ringing_timers() {
+    let mut b = Book::default();
+    let quick = b.add("", 10_000, T).unwrap();
+    let named = b.add("tea", 10_000, T).unwrap();
+    b.dismiss(quick, T + 1000);
+    b.dismiss(named, T + 1000);
+    assert_eq!(b.timers.len(), 2);
+    assert!(matches!(b.get_mut(quick).unwrap().phase, Phase::Running { .. }));
+    b.get_mut(named).unwrap().pause(T + 2000);
+    b.dismiss(named, T + 2000);
+    assert!(matches!(b.get_mut(named).unwrap().phase, Phase::Paused { .. }));
+    b.get_mut(named).unwrap().reset();
+    b.dismiss(named, T + 2000);
+    assert_eq!(b.get_mut(named).unwrap().phase, Phase::Ready);
+}
+
+#[test]
+fn unnamed_ready_and_blank_names_stay_unnamed() {
+    let mut b = Book::default();
+    let id = b.add("", 600_000, T).unwrap();
+    let t = b.get_mut(id).unwrap();
+    t.reset();
+    t.add(60_000, T);
+    assert_eq!(t.name, "11m timer");
+    assert!(!t.named());
+    t.name = "   ".into();
+    assert!(!t.named());
+    assert_eq!(describe(500), "0s timer");
+}
+
+#[test]
+fn clock_moved_shifts_ringing_since() {
+    let mut b = Book::default();
+    b.add("tea", 10_000, 10_000_000);
+    assert!(b.tick(10_010_000));
+    b.clock_moved(-3_600_000);
+    assert_eq!(b.timers[0].phase, Phase::Ringing { since: 10_010_000 - 3_600_000 });
+}
+
+#[test]
+fn load_sanitizes_timers_and_next_id() {
+    let dir = std::env::temp_dir().join(format!("gt-san-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bad = format!(
+        r#"{{"timers":[{{"id":5,"name":"{}","duration":0,"span":99999999999,"phase":"Ready"}}],"next_id":2}}"#,
+        "x".repeat(80)
+    );
+    std::fs::write(dir.join("state.json"), bad).unwrap();
+    let loaded = store::load(&dir);
+    assert_eq!(loaded.next_id, 6);
+    assert_eq!(loaded.timers[0].duration, 1);
+    assert_eq!(loaded.timers[0].span, MAX_MS);
+    assert_eq!(loaded.timers[0].name.chars().count(), MAX_NAME);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
