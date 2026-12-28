@@ -359,7 +359,7 @@ fn load_sanitizes_timers_and_next_id() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let bad = format!(
-        r#"{{"timers":[{{"id":5,"name":"{}","duration":0,"span":99999999999,"phase":"Ready"}}],"next_id":2}}"#,
+        r#"{{"timers":[{{"id":5,"name":"a\nb{}","duration":0,"span":99999999999,"phase":"Ready"}}],"next_id":2}}"#,
         "x".repeat(80)
     );
     std::fs::write(dir.join("state.json"), bad).unwrap();
@@ -368,6 +368,7 @@ fn load_sanitizes_timers_and_next_id() {
     assert_eq!(loaded.timers[0].duration, 1);
     assert_eq!(loaded.timers[0].span, MAX_MS);
     assert_eq!(loaded.timers[0].name.chars().count(), MAX_NAME);
+    assert!(!loaded.timers[0].name.chars().any(char::is_control));
     // Single id == u64::MAX must wrap next_id to 1 so add() never collides.
     std::fs::write(dir.join("state.json"), r#"{"timers":[{"id":18446744073709551615,"name":"max","duration":60000,"phase":"Ready"}],"next_id":18446744073709551615}"#).unwrap();
     let mut max_book = store::load(&dir);
@@ -385,6 +386,8 @@ fn leading_zero_units_and_trimmed_names_and_overdue_add() {
     assert_eq!(split("0h 15m tea"), Some((900_000, "tea".into())));
     assert_eq!(split("0 h 30 m"), Some((1_800_000, "".into())));
     assert_eq!(split("1h 99"), Some((3_600_000, "99".into())));
+    assert_eq!(split("1h 0"), Some((3_600_000, "0".into())));
+    assert_eq!(parse_duration("1 : 30"), None);
     assert_eq!(parse_duration("1:000"), None);
     assert_eq!(parse_duration("1:0:0"), None);
     assert_eq!(parse_duration("5:0"), None);

@@ -441,9 +441,9 @@ pub fn time_and_name(words: &[String]) -> Option<(u64, String)> {
             break;
         }
     }
-    // A trailing bare number is the next unit down ("1h 30"), unless >= 60 or a name follows.
+    // A trailing bare number is the next unit down ("1h 30"), unless 0, >= 60 or a name follows.
     if !number(&time) && words[used..].len() == 1 && number(&words[used])
-        && words[used].parse::<u64>().is_ok_and(|n| n < 60)
+        && words[used].parse::<u64>().is_ok_and(|n| (1..60).contains(&n))
         && let Some(total) = parse_duration(&format!("{time} {}", words[used]))
     {
         ms = Some(total);
@@ -461,6 +461,9 @@ pub fn parse_duration(text: &str) -> Option<u64> {
         if word.ends_with(|c: char| c.is_ascii_digit()) && next.is_some_and(|c| c.is_ascii_digit()) {
             return None;
         }
+    }
+    if text.contains(':') && text.chars().any(char::is_whitespace) {
+        return None;
     }
     let text: String = text.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
     if text.is_empty() {

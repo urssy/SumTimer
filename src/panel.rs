@@ -340,6 +340,8 @@ impl App {
             ui.painter().circle_filled(center, 9.0, theme::accent(i as u8, look.dark));
             if usize::from(self.book.settings.accent) == i {
                 ui.painter().circle_stroke(center, 12.0, Stroke::new(2.0, look.text()));
+            } else if response.hovered() || response.has_focus() {
+                ui.painter().circle_stroke(center, 11.5, Stroke::new(1.5, look.muted()));
             }
             if response.clicked() {
                 self.book.settings.accent = i as u8;
@@ -410,11 +412,13 @@ impl App {
         }
 
         let row = line(ui, "Volume");
-        let test = Rect::from_min_size(pos2(row.right() - CONTROL, row.center().y - 13.0), vec2(64.0, 26.0));
-        if glass::capsule(ui, test, "Test", None, 12.0).clicked() {
-            self.alarm.test();
-        }
         let volume = self.book.settings.volume;
+        let test = Rect::from_min_size(pos2(row.right() - CONTROL, row.center().y - 13.0), vec2(64.0, 26.0));
+        ui.add_enabled_ui(volume > 0, |ui| {
+            if glass::capsule(ui, test, "Test", None, 12.0).clicked() {
+                self.alarm.test();
+            }
+        });
         let steps = stepper(ui, row, "vol", &format!("{volume}%"), (volume == 0, volume >= 100));
         if steps != 0 {
             let s = &mut self.book.settings;

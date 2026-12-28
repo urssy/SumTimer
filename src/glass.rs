@@ -320,6 +320,9 @@ pub fn segmented(ui: &mut Ui, width: f32, labels: &[&str], chosen: usize) -> Opt
         } else if response.hovered() {
             ui.painter().rect_filled(rect, 12, look.fill(18));
         }
+        if response.has_focus() {
+            ui.painter().rect_stroke(rect, 12, Stroke::new(1.5, look.accent), StrokeKind::Inside);
+        }
         let color = if i == chosen { look.text() } else { look.muted() };
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, bold(12.0), color);
         trace::add(label, rect.center());
@@ -336,8 +339,17 @@ pub fn switch(ui: &mut Ui, row: Rect, name: &str, on: bool) -> bool {
     let look = theme::get();
     let rect = Rect::from_min_size(pos2(row.right() - 38.0, row.center().y - 11.0), vec2(38.0, 22.0));
     let response = at(ui, rect, name);
-    let fill = if on { look.accent } else { look.fill(50) };
+    let fill = if on {
+        look.accent
+    } else if look.dark {
+        look.fill(if response.hovered() || response.has_focus() { 68 } else { 50 })
+    } else {
+        look.fill(if response.hovered() || response.has_focus() { 82 } else { 64 })
+    };
     ui.painter().rect_filled(rect, 11, fill);
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 11, Stroke::new(1.5, look.text()), StrokeKind::Inside);
+    }
     let x = if on { rect.right() - 11.0 } else { rect.left() + 11.0 };
     let knob = if on { theme::on(fill) } else { Color32::WHITE };
     ui.painter().circle_filled(pos2(x, rect.center().y), 9.0, knob);

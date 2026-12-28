@@ -219,8 +219,8 @@ impl App {
     /// The part of `screen` not covered by bars or docks.
     pub fn usable(&self, screen: Rect, pixels_per_point: f32) -> Rect {
         let Some([x, y, w, h]) = self.work else {
-            // Windows reports no work area here: keep clear of the taskbar.
-            let bar = if cfg!(target_os = "linux") { 0.0 } else { 48.0 };
+            // Windows reports no work area here: keep clear of the taskbar in native pixels.
+            let bar = if cfg!(target_os = "linux") { 0.0 } else { 48.0 / (f32::from(self.book.settings.scale) / 100.0) };
             return Rect::from_min_max(screen.min, screen.max - vec2(0.0, bar));
         };
         let area = Rect::from_min_size(pos2(x, y) / pixels_per_point, vec2(w, h) / pixels_per_point);
@@ -457,7 +457,7 @@ impl App {
             .timers
             .iter()
             .map(|t| t.name.as_str())
-            .chain([self.name.as_str(), self.font_filter.as_str()]);
+            .chain([self.name.as_str(), self.font_filter.as_str(), s.font.as_str()]);
         let scripts = names.fold(self.scripts, |found, name| found | glass::scripts(name));
         if self.font_applied != s.font || scripts != self.scripts {
             glass::install_fonts(ctx, &s.font, scripts);
@@ -792,6 +792,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.alarm.set(false);
         self.tray = None;
+        self.save_retry_at = None;
         self.save_if_changed();
     }
 }

@@ -394,7 +394,8 @@ impl App {
             let live = matches!(t.phase, Phase::Running { .. });
             rows.push((left, color, format_countdown(t.remaining(now)), title(t), live));
         }
-        let fits = ((usable.y * 0.5 - 16.0) / MINI_ROW).max(1.0) as usize;
+        let reserve = usize::from(self.book.muted);
+        let fits = (((usable.y * 0.5 - 16.0) / MINI_ROW).max(1.0) as usize).saturating_sub(reserve).max(1);
         let shown = if rows.len() > fits { fits.saturating_sub(1) } else { rows.len() };
         let p = ui.painter();
         let row_at = |i: usize| card.top() + 8.0 + MINI_ROW * (i as f32 + 0.5);

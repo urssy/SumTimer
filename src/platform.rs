@@ -84,8 +84,10 @@ pub struct Alarm {
     choice: usize,
     made: (Sound, u8),
     failed: Option<Instant>,
-    /// Failures in a row.
+    /// Failures in a row during ringing.
     misses: u8,
+    /// True after a manual Settings test failed (never blocks a real alarm).
+    test_failed: bool,
     /// Play once even though nothing is ringing.
     preview: bool,
     was_ringing: bool,
@@ -95,7 +97,17 @@ impl Alarm {
     pub fn new(dir: &Path, sound: Sound, volume: u8) -> Self {
         let file = dir.join("chime.wav");
         let _ = std::fs::create_dir_all(dir);
-        let mut alarm = Alarm { file, player: None, choice: 0, made: (sound, volume), failed: None, misses: 0, preview: false, was_ringing: false };
+        let mut alarm = Alarm {
+            file,
+            player: None,
+            choice: 0,
+            made: (sound, volume),
+            failed: None,
+            misses: 0,
+            test_failed: false,
+            preview: false,
+            was_ringing: false,
+        };
         alarm.write();
         alarm
     }
@@ -110,12 +122,16 @@ impl Alarm {
 
     /// Every player has been tried and none could play.
     pub fn broken(&self) -> bool {
-        self.misses >= 3
+        self.misses >= 3 || self.test_failed
     }
 
     fn missed(&mut self) {
         self.choice += 1;
-        self.misses = self.misses.saturating_add(1);
+        if self.was_ringing {
+            self.misses = self.misses.saturating_add(1);
+        } else {
+            self.test_failed = true;
+        }
         self.failed = Some(Instant::now());
     }
 
@@ -123,7 +139,11 @@ impl Alarm {
         if self.made != (sound, volume) {
             self.made = (sound, volume);
             self.misses = 0;
+            self.test_failed = false;
             self.failed = None;
+            if volume == 0 {
+                self.stop();
+            }
             self.write();
         }
     }
@@ -131,15 +151,14 @@ impl Alarm {
     /// Plays the sound once, to try it out.
     pub fn test(&mut self) {
         self.stop();
-        self.misses = 0;
+        self.test_failed = false;
         self.failed = None;
         if self.made.1 == 0 {
             return;
         }
         self.player = self.spawn();
         if self.player.is_none() {
-            // spawn() already tried every available player.
-            self.misses = 3;
+            self.test_failed = true;
             self.failed = Some(Instant::now());
         }
         self.preview = self.player.is_some();
@@ -175,6 +194,7 @@ impl Alarm {
             Some(Ok(Some(status))) => {
                 if status.success() {
                     self.misses = 0;
+                    self.test_failed = false;
                 } else {
                     self.missed();
                 }
@@ -189,11 +209,16 @@ impl Alarm {
             _ => {}
         }
         if ringing {
+            if !self.was_ringing {
+                self.misses = 0;
+                self.test_failed = false;
+                self.failed = None;
+            }
             let resting = self.failed.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
             if self.preview {
                 self.stop();
             }
-            if self.player.is_none() && !resting && !self.broken() && self.made.1 > 0 {
+            if self.player.is_none() && !resting && self.misses < 3 && self.made.1 > 0 {
                 self.player = self.spawn();
                 if self.player.is_none() {
                     // spawn() already tried every available player.

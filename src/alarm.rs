@@ -76,6 +76,9 @@ impl App {
                     if armed && ui.input(|inp| inp.key_pressed(Key::Escape)) {
                         dismiss_all = true;
                     }
+                    if ui.input(|inp| inp.key_pressed(Key::M)) {
+                        self.book.muted = !self.book.muted;
+                    }
                     if ui.input(|inp| inp.viewport().close_requested()) {
                         if armed {
                             dismiss_all = true;

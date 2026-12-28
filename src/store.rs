@@ -84,7 +84,7 @@ fn sanitize(book: &mut Book) {
         if let crate::core::Phase::Paused { remaining } = &mut t.phase {
             *remaining = (*remaining).min(crate::core::MAX_MS);
         }
-        t.name = t.name.chars().take(crate::core::MAX_NAME).collect();
+        t.name = t.name.chars().filter(|c| !c.is_control()).take(crate::core::MAX_NAME).collect();
         if !seen.insert(t.id) {
             while seen.contains(&next) {
                 next = if next == u64::MAX { 1 } else { next + 1 };
@@ -105,17 +105,22 @@ pub fn load(dir: &Path) -> Book {
     let path = dir.join("state.json");
     let aside = |why: String| {
         let mut backup = dir.join("state.json.bad");
-        if backup.exists() {
+        if backup.symlink_metadata().is_ok() {
             let ts = now_ms();
             backup = dir.join(format!("state.json.{ts}.bad"));
             let mut n = 1u32;
-            while backup.exists() {
+            while backup.symlink_metadata().is_ok() {
                 backup = dir.join(format!("state.json.{ts}.{n}.bad"));
                 n += 1;
             }
         }
-        eprintln!("sumtimer: unreadable state ({why}); saved as {}", backup.file_name().unwrap_or_default().to_string_lossy());
-        let _ = fs::rename(&path, backup);
+        match fs::rename(&path, &backup) {
+            Ok(()) => eprintln!(
+                "sumtimer: unreadable state ({why}); saved as {}",
+                backup.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            Err(e) => eprintln!("sumtimer: unreadable state ({why}); could not move aside: {e}"),
+        }
         Book::default()
     };
     match fs::read(&path) {
