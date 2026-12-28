@@ -256,12 +256,13 @@ impl App {
         };
         let time = format_countdown(t.remaining(now));
         let over = pointer.is_some_and(|p| row.contains(p));
-        let wide = glass::digits_width(p, &time, 19.0);
+        let wide = glass::digits_width(p, &time, match time.len() { 0..=5 => 19.0, 6..=7 => 16.0, _ => 14.0 });
+        let dsize = match time.len() { 0..=5 => 19.0, 6..=7 => 16.0, _ => 14.0 };
         let start = row.right() - if over { 30.0 } else { 6.0 } - wide;
         let from = row.left() + 40.0;
         glass::label(p, pos2(from, row.center().y), Align2::LEFT_CENTER, (start - 8.0 - from).max(12.0), &under,
             FontId::proportional(13.0), look.muted());
-        glass::digits(p, pos2(start + wide / 2.0, row.center().y), &time, 19.0, look.text());
+        glass::digits(p, pos2(start + wide / 2.0, row.center().y), &time, dsize, look.text());
         let cross = Rect::from_center_size(pos2(row.right() - 13.0, row.center().y), Vec2::splat(20.0));
         if over && glass::icon(ui, cross, Icon::Close, &format!("delete:{slot}"), None).clicked() {
             self.book.remove(t.id);
@@ -280,7 +281,7 @@ impl App {
             let rect = Rect::from_min_size(pos2(x, y), vec2(width, 30.0));
             // Only the idle ring has a "selected" length: the one it would start.
             let selected = timers.is_empty() && ms == PRESETS[0].1;
-            if glass::capsule(ui, rect, label, selected.then_some(theme::get().accent), 12.5).clicked() {
+            if glass::capsule(ui, rect, label, selected.then_some(theme::get().accent), 12.0).clicked() {
                 self.start_timer(ms);
             }
             x += width + gap;
@@ -409,12 +410,13 @@ impl App {
             p.text(pos2(card.center().x, row_at(shown)), Align2::CENTER_CENTER, text, bold(11.0), look.muted());
         }
         if rows.is_empty() {
-            p.text(card.center(), Align2::CENTER_CENTER, "SumTimer", bold(12.0), look.muted());
+            let y = if self.book.muted { row_at(0) } else { card.center().y };
+            p.text(pos2(card.center().x, y), Align2::CENTER_CENTER, "SumTimer", bold(12.0), look.muted());
         }
         glass::trace::add("mini", card.center());
         let mut lines = (shown + usize::from(shown < rows.len())).max(1);
         if self.book.muted {
-            let y = if rows.is_empty() { card.center().y + 16.0 } else { row_at(lines) };
+            let y = row_at(lines);
             glass::trace::add("muted", pos2(card.center().x, y));
             let rect = Rect::from_center_size(pos2(card.center().x, y), vec2(80.0, MINI_ROW));
             let resp = ui.interact(rect, ui.scope_id().with("mini_unmute"), Sense::click());

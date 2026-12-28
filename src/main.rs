@@ -54,7 +54,7 @@ fn main() -> ExitCode {
                     Phase::Paused { .. } => "paused",
                     _ => "ringing",
                 };
-                let clean: String = t.name.chars().map(|c| if c == '\t' || c == '\n' || c == '\r' { ' ' } else { c }).collect();
+                let clean: String = t.name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
                 println!("{}\t{}\t{state}\t{clean}", t.id, format_countdown(t.remaining(now)));
             }
             return ExitCode::SUCCESS;

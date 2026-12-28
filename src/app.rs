@@ -92,7 +92,7 @@ pub struct App {
     pub panel_chrome: [f32; 3],
     pub list_used: f32,
     pub login_error: Option<String>,
-    save_error: Option<String>,
+    pub save_error: Option<String>,
     /// Window id, for the widget hints.
     xid: Option<u32>,
     hints_due: Option<Instant>,
@@ -116,6 +116,7 @@ pub struct App {
     /// Time since boot and wall clock at the last frame, to notice the latter
     /// being set.
     clock: Option<(u64, u64)>,
+    clock_checked: Option<Instant>,
     /// Something is counting, so the heartbeat thread must keep waking us.
     busy: Arc<AtomicBool>,
     /// Set by the heartbeat thread when a `.cmd` file appears in `inbox/`.
@@ -201,6 +202,7 @@ impl App {
             hold_zoom_was: false,
             scripts,
             clock: None,
+            clock_checked: None,
             busy,
             inbox_ready,
             ringing_ids: Vec::new(),
@@ -242,6 +244,9 @@ impl App {
 
     /// The panel with the name box ready for a new timer.
     pub fn open_new(&mut self, ctx: &egui::Context) {
+        if self.book.ringing().next().is_some() {
+            return;
+        }
         self.settings_open = false;
         self.book.stopwatch_tab = false;
         self.focus_name = true;
@@ -368,7 +373,7 @@ impl App {
         if pressed(Key::N) {
             self.open_new(ctx);
         }
-        if self.book.stopwatch_tab && !self.settings_open && !self.book.mini {
+        if self.book.stopwatch_tab && !self.settings_open && !self.minimised() {
             let sw = &mut self.book.stopwatch;
             // Space on a focused button already presses that button.
             let free = ctx.memory(|m| m.focused().is_none());
@@ -516,10 +521,33 @@ impl App {
             )
         };
         let pointer_down = ctx.input(|i| i.pointer.any_down());
+        let dpi_changed = self.applied.is_some_and(|(_, _, p)| (p - ppp).abs() > 0.001);
+        let save_anchor = |this: &mut Self, outer: Rect| {
+            let screen = screen_at(&this.screens, outer.center(), monitor);
+            let right = outer.center().x > screen.center().x;
+            let bottom = outer.center().y > screen.center().y;
+            this.book.anchor = Some(Anchor {
+                x: ppp * if right { outer.right() } else { outer.left() },
+                y: ppp * if bottom { outer.bottom() } else { outer.top() },
+                right,
+                bottom,
+            });
+            this.applied = Some((size, outer.min, ppp));
+        };
+        // A drag that lands on a monitor with a different DPI must keep the new
+        // monitor's position rather than snapping back to the old anchor.
+        if !pointer_down && dpi_changed && !self.expanded && !self.book.mini
+            && let Some(outer) = outer
+            && (outer.min - to).length() > 1.5
+            && (outer.size() - size).length() < 2.0
+        {
+            save_anchor(self, outer);
+            return;
+        }
         let changed = self.applied.is_none_or(|(s, t, p)| {
             (s - size).length() > 0.5 || (t - to).length() > 0.5 || (!pointer_down && (p - ppp).abs() > 0.001)
         });
-        if changed && !(pointer_down && !self.expanded && !self.book.mini && self.applied.is_some_and(|(_, _, p)| (p - ppp).abs() > 0.001)) {
+        if changed && !(pointer_down && !self.expanded && !self.book.mini && dpi_changed) {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(to));
             self.applied = Some((size, to, ppp));
@@ -533,18 +561,8 @@ impl App {
         if moved && now_i <= self.settle_until {
             ctx.request_repaint_after(self.settle_until - now_i + Duration::from_millis(20));
         }
-        let dragged = moved && now_i > self.settle_until && !pointer_down;
-        if dragged {
-            let screen = screen_of(outer.center());
-            let right = outer.center().x > screen.center().x;
-            let bottom = outer.center().y > screen.center().y;
-            self.book.anchor = Some(Anchor {
-                x: ppp * if right { outer.right() } else { outer.left() },
-                y: ppp * if bottom { outer.bottom() } else { outer.top() },
-                right,
-                bottom,
-            });
-            self.applied = Some((size, outer.min, ppp));
+        if moved && now_i > self.settle_until && !pointer_down {
+            save_anchor(self, outer);
         }
     }
 }
@@ -561,16 +579,19 @@ impl eframe::App for App {
         }
         self.drawn_at = Instant::now();
         let now = store::now_ms();
-        if let Some(boot) = platform::since_boot_ms() {
-            match self.clock {
-                Some((then_boot, then)) => {
-                    let moved = now as i64 - (then + boot.saturating_sub(then_boot)) as i64;
-                    if moved.abs() > 2000 {
-                        self.book.clock_moved(moved);
-                        self.clock = Some((boot, now));
+        if self.clock_checked.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+            self.clock_checked = Some(Instant::now());
+            if let Some(boot) = platform::since_boot_ms() {
+                match self.clock {
+                    Some((then_boot, then)) => {
+                        let moved = now as i64 - (then + boot.saturating_sub(then_boot)) as i64;
+                        if moved.abs() > 2000 {
+                            self.book.clock_moved(moved);
+                            self.clock = Some((boot, now));
+                        }
                     }
+                    None => self.clock = Some((boot, now)),
                 }
-                None => self.clock = Some((boot, now)),
             }
         }
         self.outside_requests(ctx);
@@ -674,6 +695,7 @@ impl eframe::App for App {
         }
         if !self.expanded {
             self.had_focus = false;
+            self.focus_name = false;
             self.confirm_quit = false;
             self.settings_open = false;
             self.fonts_open = false;
@@ -762,7 +784,9 @@ impl App {
         if let Some(ms) = next {
             ctx.request_repaint_after(Duration::from_millis(ms));
         }
-        if self.book.stopwatch.running() && (self.book.stopwatch_tab || self.book.mini) {
+        let sw_visible = (self.expanded && self.book.stopwatch_tab && !self.settings_open)
+            || (!self.expanded && (self.book.stopwatch_tab || self.book.mini));
+        if self.book.stopwatch.running() && sw_visible {
             let step = if self.expanded { 33 } else { 100 };
             ctx.request_repaint_after(Duration::from_millis(step));
         }

@@ -429,14 +429,18 @@ pub fn time_and_name(words: &[String]) -> Option<(u64, String)> {
         // Keep extending across a leading zero unit such as "0m 30s" or "0h 15m".
         if let Some(total) = parse_duration(&longer) {
             (time, ms, used) = (longer, Some(total), used + len);
-        } else if ms.is_none() && longer.split_whitespace().all(|w| number(w) || unit(&w.to_lowercase()).is_some() || w.ends_with(|c: char| c.is_alphabetic())) {
+        } else if ms.is_none() && (len == 2 || {
+            let digits = piece.len() - piece.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            digits > 0 && unit(&piece[digits..].to_lowercase()).is_some()
+        }) {
             (time, used) = (longer, used + len);
         } else {
             break;
         }
     }
-    // A trailing bare number is the next unit down ("1h 30"), unless a name follows it.
+    // A trailing bare number is the next unit down ("1h 30"), unless >= 60 or a name follows.
     if !number(&time) && words[used..].len() == 1 && number(&words[used])
+        && words[used].parse::<u64>().is_ok_and(|n| n < 60)
         && let Some(total) = parse_duration(&format!("{time} {}", words[used]))
     {
         ms = Some(total);
@@ -463,10 +467,13 @@ pub fn parse_duration(text: &str) -> Option<u64> {
         (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<u64>().ok())?
     };
     let secs = if text.contains(':') {
-        let parts: Vec<_> = text.split(':').map(number).collect::<Option<_>>()?;
-        match parts[..] {
-            [m, s] if s < 60 => m.checked_mul(60)?.checked_add(s)?,
-            [h, m, s] if m < 60 && s < 60 => h.checked_mul(3600)?.checked_add(m * 60 + s)?,
+        let raw: Vec<&str> = text.split(':').collect();
+        let parts: Vec<u64> = raw.iter().map(|s| number(s)).collect::<Option<_>>()?;
+        match (&raw[..], &parts[..]) {
+            ([_, ss], [m, s]) if ss.len() == 2 && *s < 60 => m.checked_mul(60)?.checked_add(*s)?,
+            ([_, mm, ss], [h, m, s]) if mm.len() == 2 && ss.len() == 2 && *m < 60 && *s < 60 => {
+                h.checked_mul(3600)?.checked_add(m * 60 + s)?
+            }
             _ => return None,
         }
     } else if let Some(minutes) = number(&text) {

@@ -153,7 +153,7 @@ impl App {
                                 }
                             } else {
                                 let again = format!("Repeat {}", format_countdown(*duration));
-                                if glass::pill(ui, &again, size, None, 14.0).clicked() && ready {
+                                if glass::pill(ui, &again, size, None, 12.5).clicked() && ready {
                                     self.book.get_mut(*id).into_iter().for_each(|t| t.restart(now));
                                 }
                             }

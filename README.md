@@ -28,7 +28,7 @@ it or a timer rings.
 ### Linux
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/urssy/SumTimer/main/packaging/install.sh | sh
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/urssy/SumTimer/main/packaging/install.sh | sh
 ```
 
 This installs for your user only. It also starts SumTimer at login, pins it to
@@ -36,7 +36,7 @@ the dock and adds keyboard shortcuts on GNOME; skip any of these with
 `--no-autostart`, `--no-pin` or `--no-shortcuts`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/urssy/SumTimer/main/packaging/install.sh | sh -s -- --no-shortcuts
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/urssy/SumTimer/main/packaging/install.sh | sh -s -- --no-shortcuts
 ```
 
 The ready-made builds are for 64-bit PCs (x86_64) running Ubuntu 22.04 or newer,
@@ -68,7 +68,7 @@ Needs [Rust](https://rustup.rs) 1.95 or newer.
 ### Remove
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/urssy/SumTimer/main/packaging/uninstall.sh | sh
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/urssy/SumTimer/main/packaging/uninstall.sh | sh
 ```
 
 If you installed the `.deb`, use `sudo apt remove sumtimer` instead. On Windows,

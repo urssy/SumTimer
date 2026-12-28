@@ -88,13 +88,14 @@ pub struct Alarm {
     misses: u8,
     /// Play once even though nothing is ringing.
     preview: bool,
+    was_ringing: bool,
 }
 
 impl Alarm {
     pub fn new(dir: &Path, sound: Sound, volume: u8) -> Self {
         let file = dir.join("chime.wav");
         let _ = std::fs::create_dir_all(dir);
-        let mut alarm = Alarm { file, player: None, choice: 0, made: (sound, volume), failed: None, misses: 0, preview: false };
+        let mut alarm = Alarm { file, player: None, choice: 0, made: (sound, volume), failed: None, misses: 0, preview: false, was_ringing: false };
         alarm.write();
         alarm
     }
@@ -137,7 +138,9 @@ impl Alarm {
         }
         self.player = self.spawn();
         if self.player.is_none() {
-            self.missed();
+            // spawn() already tried every available player.
+            self.misses = 3;
+            self.failed = Some(Instant::now());
         }
         self.preview = self.player.is_some();
     }
@@ -193,16 +196,21 @@ impl Alarm {
             if self.player.is_none() && !resting && !self.broken() && self.made.1 > 0 {
                 self.player = self.spawn();
                 if self.player.is_none() {
-                    self.missed();
+                    // spawn() already tried every available player.
+                    self.misses = 3;
+                    self.failed = Some(Instant::now());
                 }
             }
         } else {
             if !self.preview {
                 self.stop();
             }
-            self.misses = 0;
-            self.failed = None;
+            if self.was_ringing {
+                self.misses = 0;
+                self.failed = None;
+            }
         }
+        self.was_ringing = ringing;
     }
 }
 
@@ -214,7 +222,11 @@ impl Drop for Alarm {
 
 fn gsettings(schema: &str, key: &str) -> Option<String> {
     let out = Command::new("gsettings").args(["get", schema, key]).output().ok()?;
-    Some(String::from_utf8(out.stdout).ok()?.trim().trim_matches('\'').to_owned())
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?.trim().trim_matches('\'').to_owned();
+    (!text.is_empty()).then_some(text)
 }
 
 /// Time since the computer started, sleep included. Setting the clock does not
@@ -319,7 +331,7 @@ fn wallpaper_path(dark: bool) -> Option<String> {
         let from = text.find("<file>")? + "<file>".len();
         let end = text[from..].find("</file>")?;
         let raw = text[from..from + end].trim();
-        return Some(raw.replace("&amp;", "&").replace("&apos;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">"));
+        return Some(raw.replace("&apos;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"));
     }
     Some(path)
 }
@@ -489,10 +501,22 @@ pub fn set_start_at_login(on: bool) -> std::io::Result<()> {
         return Err(std::io::Error::other("the program's path has characters a login entry cannot hold"));
     }
     let tmp = file.with_extension("tmp");
-    std::fs::write(&tmp, format!(
+    let contents = format!(
         "[Desktop Entry]\nType=Application\nName=SumTimer\nExec=\"{}\"\nIcon=sumtimer\nX-GNOME-Autostart-enabled=true\n",
-        exe.display()))?;
-    std::fs::rename(tmp, file)
+        exe.display()
+    );
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(contents.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, &file)
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write_res
 }
 
 /// Native blur behind the window where the OS offers it.

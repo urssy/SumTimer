@@ -42,7 +42,7 @@ if [ -n "$SRC" ]; then
   command -v cargo >/dev/null || { echo "Building needs Rust: https://rustup.rs" >&2; exit 1; }
   TARGET="${CARGO_TARGET_DIR:-$SRC/target}"
   (cd "$SRC" && CARGO_TARGET_DIR="$TARGET" cargo build --release --locked)
-  cp "$TARGET/release/sumtimer" "$SRC/packaging/sumtimer.svg" "$WORK/"
+  cp "$TARGET/release/sumtimer" "$SRC/packaging/sumtimer.svg" "$SRC/LICENSE" "$SRC/THIRD_PARTY_LICENSES.txt" "$WORK/"
 else
   [ "$ARCH" = x86_64 ] ||
     { echo "No ready-made build for $ARCH; build from source: https://github.com/$REPO" >&2; exit 1; }
@@ -50,7 +50,7 @@ else
   BASE="https://github.com/$REPO/releases/latest/download"
   curl --proto '=https' --tlsv1.2 -fsSL "$BASE/$NAME.tar.gz" -o "$WORK/$NAME.tar.gz"
   curl --proto '=https' --tlsv1.2 -fsSL "$BASE/SHA256SUMS" -o "$WORK/SHA256SUMS"
-  (cd "$WORK" && grep " $NAME\.tar\.gz\$" SHA256SUMS | sha256sum -c - >/dev/null) ||
+  (cd "$WORK" && grep -E "^[0-9a-f]{64}  $NAME\.tar\.gz\$" SHA256SUMS | sha256sum -c - >/dev/null) ||
     { echo "Download does not match its checksum; nothing installed." >&2; exit 1; }
   tar -xzf "$WORK/$NAME.tar.gz" -C "$WORK"
 fi
@@ -67,8 +67,9 @@ install -m 755 "$WORK/sumtimer" "$BIN"
 ENTRY="$DATA/applications/sumtimer.desktop"
 FIRST=1
 [ -f "$ENTRY" ] && FIRST=0
-mkdir -p "$DATA/applications" "$DATA/icons/hicolor/scalable/apps"
+mkdir -p "$DATA/applications" "$DATA/icons/hicolor/scalable/apps" "$DATA/doc/sumtimer"
 cp "$WORK/sumtimer.svg" "$DATA/icons/hicolor/scalable/apps/sumtimer.svg"
+cp "$WORK/LICENSE" "$WORK/THIRD_PARTY_LICENSES.txt" "$DATA/doc/sumtimer/"
 printf '[Desktop Entry]\nType=Application\nName=SumTimer\nComment=Desktop timer widget with named timers and a stopwatch\nExec="%s"\nIcon=sumtimer\nCategories=Utility;Clock;\nStartupWMClass=sumtimer\n' \
   "$BIN" > "$ENTRY"
 
@@ -80,11 +81,11 @@ if [ "$FIRST" = 1 ] && [ "$AUTOSTART" = 1 ]; then
 fi
 
 SCHEMA=org.gnome.settings-daemon.plugins.media-keys
-BASE=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings
+KEYS_BASE=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings
 gnome() { command -v gsettings >/dev/null && gsettings list-schemas | grep -qx "$SCHEMA"; }
 
 shortcut() { # id, keys, name, arguments
-  path="$BASE/sumtimer-$1/"
+  path="$KEYS_BASE/sumtimer-$1/"
   list=$(gsettings get $SCHEMA custom-keybindings)
   case "$list" in
     *"'$path'"*) return 0 ;; # already there: keep the user's keys

@@ -377,6 +377,10 @@ fn leading_zero_units_and_trimmed_names_and_overdue_add() {
     assert_eq!(split("0m 30s"), Some((30_000, "".into())));
     assert_eq!(split("0h 15m tea"), Some((900_000, "tea".into())));
     assert_eq!(split("0 h 30 m"), Some((1_800_000, "".into())));
+    assert_eq!(split("1h 99"), Some((3_600_000, "99".into())));
+    assert_eq!(parse_duration("1:000"), None);
+    assert_eq!(parse_duration("1:0:0"), None);
+    assert_eq!(parse_duration("5:0"), None);
 
     let mut b = Book::default();
     let id = b.add("", 600_000, T).unwrap();

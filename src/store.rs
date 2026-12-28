@@ -36,6 +36,7 @@ fn user_data() -> Option<PathBuf> {
 /// `SUMTIMER_DIR` overrides the per-user data folder (used by tests).
 pub fn data_dir() -> PathBuf {
     std::env::var_os("SUMTIMER_DIR")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| user_data().unwrap_or_else(|| PathBuf::from(".")).join("sumtimer"))
 }
@@ -85,9 +86,12 @@ fn sanitize(book: &mut Book) {
         }
         t.name = t.name.chars().take(crate::core::MAX_NAME).collect();
         if !seen.insert(t.id) {
+            while seen.contains(&next) {
+                next = if next == u64::MAX { 1 } else { next + 1 };
+            }
             t.id = next;
-            next = next.saturating_add(1);
             seen.insert(t.id);
+            next = if next == u64::MAX { 1 } else { next + 1 };
         }
     }
     book.next_id = next;

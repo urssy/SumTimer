@@ -56,6 +56,7 @@ impl App {
     pub fn panel(&mut self, ui: &mut Ui, card: Rect, usable: Vec2) -> Vec2 {
         let content = Rect::from_min_size(card.min + Vec2::splat(PAD), vec2(card.width() - 2.0 * PAD, 4000.0));
         let chosen = if self.settings_open { 2 } else { usize::from(self.book.stopwatch_tab) };
+        let initial_tab = chosen;
         let room = usable.y - 2.0 * (MARGIN + PAD);
         // What the scrolling part may take: the rest, as measured last frame
         // for this tab, is the tabs, fields and buttons around it.
@@ -91,9 +92,12 @@ impl App {
             }
             self.footer(ui);
         });
+        let active_tab = if self.settings_open { 2 } else { usize::from(self.book.stopwatch_tab) };
         let chrome = used.response.rect.height() - self.list_used;
-        if (chrome - self.panel_chrome[chosen]).abs() > 0.5 {
-            self.panel_chrome[chosen] = chrome;
+        if active_tab == initial_tab && (chrome - self.panel_chrome[active_tab]).abs() > 0.5 {
+            self.panel_chrome[active_tab] = chrome;
+            ui.ctx().request_repaint();
+        } else if active_tab != initial_tab {
             ui.ctx().request_repaint();
         }
         vec2(PANEL_W, (used.response.rect.height() + 2.0 * (PAD + MARGIN)).ceil())
@@ -373,8 +377,8 @@ impl App {
             s.transparency = s.transparency.saturating_add_signed(steps as i8 * 10);
             s.clamp();
         }
-        if self.book.pinned && clear > 25 {
-            ui.colored_label(look.muted(), "Capped at 25% when kept on top");
+        if clear > 25 {
+            ui.colored_label(look.muted(), "Capped at 25% over other apps (panel, strip, or on top)");
         }
 
         let row = line(ui, "Font");
@@ -497,6 +501,9 @@ impl App {
     }
 
     fn footer(&mut self, ui: &mut Ui) {
+        if let Some(err) = &self.save_error {
+            ui.colored_label(theme::get().red_text(), format!("Could not save: {err}"));
+        }
         ui.add_space(2.0);
         let ctx = ui.ctx().clone();
         let width = ui.available_width();
