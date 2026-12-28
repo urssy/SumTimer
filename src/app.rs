@@ -23,6 +23,8 @@ pub const PANEL_W: f32 = 360.0;
 const RADIUS: u8 = 24;
 /// How long a panel opened from outside waits for focus before folding.
 const UNFOCUSED_PANEL_MS: u64 = 20_000;
+/// How long after a drag begins a move to another monitor still counts as it.
+const DRAG_MEMORY: Duration = Duration::from_secs(30);
 /// The shortest gap between frames. Every mouse movement asks for a redraw and
 /// vsync is off on Linux, so without this a moving mouse draws flat out.
 const FRAME: Duration = Duration::from_millis(16);
@@ -108,8 +110,10 @@ pub struct App {
     applied: Option<(Vec2, egui::Pos2, f32, f32)>,
     /// Until then the window is still settling, so its position is not saved.
     settle_until: Instant,
-    /// The user has dragged the widget and the new place is not yet saved.
-    dragging: bool,
+    /// When the user began a drag whose new place is not yet saved. The window
+    /// system takes over from there and may never report the button coming up,
+    /// so this simply expires.
+    dragged: Option<Instant>,
     drawn_at: Instant,
     /// The pointer is still on the size buttons just used, now and last frame.
     pub hold_zoom: bool,
@@ -203,7 +207,7 @@ impl App {
             login: platform::starts_at_login(),
             applied: None,
             settle_until: Instant::now() + Duration::from_millis(700),
-            dragging: false,
+            dragged: None,
             drawn_at: Instant::now(),
             hold_zoom: false,
             hold_zoom_was: false,
@@ -565,11 +569,11 @@ impl App {
                 bottom,
             });
             this.applied = Some((size, outer.min, ppp, native));
-            this.dragging = false;
+            this.dragged = None;
         };
         // A drag that lands on a monitor with a different DPI must keep the new
         // monitor's position rather than snapping back to the old anchor.
-        if self.dragging && !pointer_down && dpi_changed && !self.expanded && !self.book.mini
+        if self.dragged.is_some_and(|at| at.elapsed() < DRAG_MEMORY) && !pointer_down && dpi_changed && !self.expanded && !self.book.mini
             && let Some(outer) = outer
             && (outer.min - to).length() > 1.5
             && ((outer.size() - size).length() < 2.0 || screen_of(outer.center()) != screen_of(near))
@@ -584,7 +588,6 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(to));
             self.applied = Some((size, to, ppp, native));
-            self.dragging = false;
             self.settle_until = Instant::now() + Duration::from_millis(700);
             return;
         }
@@ -770,7 +773,7 @@ impl eframe::App for App {
         let background = ui.interact(card, ui.scope_id().with("background"), Sense::click_and_drag());
         if background.drag_started() && !self.minimised() && !self.expanded {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-            self.dragging = true;
+            self.dragged = Some(Instant::now());
         }
         glass::shadow(ui.painter(), card, radius);
         let backdrop = Backdrop {
